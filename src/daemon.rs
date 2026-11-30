@@ -834,6 +834,8 @@ pub fn label(argv: &[String]) -> String {
         .map(|(i, w)| if i == 0 { w.rsplit('/').next().unwrap_or(w) } else { w })
         .collect::<Vec<_>>()
         .join(" ");
+    // one line, no tabs: a `python -c` script split log lines and the tab-separated peaks file
+    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if s.chars().count() > 60 { s.chars().take(59).collect::<String>() + "…" } else { s }
 }
 
@@ -1149,6 +1151,14 @@ fn clock() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_script_passed_on_the_command_line_is_labelled_on_one_line() {
+        let argv: Vec<String> = ["python3", "-c", "import duckdb\nc=duckdb.connect()\tx"].map(String::from).into();
+        let l = label(&argv);
+        assert!(!l.contains('\n') && !l.contains('\t'), "{l:?}");
+        assert!(l.starts_with("-c import duckdb c=duckdb"), "{l:?}");
+    }
 
     #[test]
     fn a_pause_dropped_at_launch_is_not_blamed_on_something_else() {

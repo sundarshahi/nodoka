@@ -23,6 +23,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A command carrying a script with line breaks (`python -c "…"`) split log lines and the
+  tab-separated memory records; labels are now one line.
 - "found running … in paused job" blamed something else for resuming a job, 12 times in four days.
   macOS drops a pause that lands while a process launches (`mise x`, `bundle exec` and `npm exec`
   all switch programs in their first moments), and nodoka stops it again a second later; the log
