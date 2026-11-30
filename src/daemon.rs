@@ -498,7 +498,6 @@ pub fn run(opts: Options) {
         if !actions.is_empty() || ledger_dirty || tick == 1 {
             write_ledger(&ledger, &tracked); // before any signal, so a crash can always be undone
         }
-        let mut paused = vec![];
         for a in &actions {
             let (Action::Pause(i) | Action::Resume(i) | Action::Bg(i, _) | Action::Slow(i, _) | Action::Stop(i)) = *a;
             let tr = tracked.get_mut(&keys[i]).unwrap();
@@ -534,7 +533,6 @@ pub fn run(opts: Options) {
                         if let Some(e) = sys::signal(q, true) {
                             log(&format!("pause failed    pid {q} — {} ({e})", tr.label));
                         }
-                        paused.push(q);
                     }
                     Action::Resume(_) => _ = sys::signal(q, false),
                     Action::Bg(_, on) => sys::set_bg(q, on),
@@ -549,9 +547,6 @@ pub fn run(opts: Options) {
                 notice(keys[i].0, tr, &st);
             }
         }
-        if !paused.is_empty() {
-            sys::settle_stops(&paused);
-        }
         // children forked into a paused tree since the last tick are paused too (and into a slow one, slowed)
         if !opts.dry_run {
             for tr in tracked.values().filter(|tr| tr.job.slow) {
@@ -561,15 +556,14 @@ pub fn run(opts: Options) {
                 for &(q, _) in &tr.stoppable {
                     if by_pid.get(&q).is_some_and(|p| !p.stopped) {
                         let err = sys::signal(q, true);
-                        // a running process in a tree paused over a second ago: something else resumed it
                         if t.saturating_sub(tr.job.state_since) >= 2 && !tr.resumed_seen {
                             tr.resumed_seen = true;
-                            let why = err.map_or("stopped it again".into(), |e| format!("can't stop it: {e}"));
-                            // CPU used tells a real resume from a stop still pending (a process waiting on a page-in
-                            // can't stop until the read ends, and doesn't run meanwhile)
+                            let paused_at_age = tr.job.age_s.saturating_sub(t.saturating_sub(tr.job.state_since));
+                            let what = err.map_or("stopped it again".into(), |e| format!("can't stop it: {e}"));
                             log(&format!(
-                                "found running   pid {q} in paused job {} — {why} (the job used {} ms CPU in the last second)",
+                                "found running   pid {q} in paused job {} — {what} ({}; the job used {} ms CPU in the last second)",
                                 tr.label,
+                                why_running(paused_at_age),
                                 tr.used / 1_000_000
                             ));
                         }
@@ -871,6 +865,18 @@ fn span(s: u64) -> String {
     if s >= 3600 { format!("{}h", s / 3600) } else { format!("{s}s") }
 }
 
+/// Why a process of a paused job is running. macOS drops a SIGSTOP that lands while a process
+/// execs (10 of 40 in a test), and `mise x`, `bundle exec` and `npm exec` exec in their first
+/// moments, when a queued job is paused; the next tick stops it again. Sending it again at once
+/// hung GitHub's macOS runners, so a second's run is the price.
+fn why_running(paused_at_age: u64) -> &'static str {
+    if paused_at_age <= policy::ADMIT_WINDOW_S {
+        "paused while it was launching, which macOS can drop"
+    } else {
+        "something else resumed it"
+    }
+}
+
 fn level_name(l: u32) -> &'static str {
     match l {
         1 => "normal",
@@ -1143,6 +1149,12 @@ fn clock() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pause_dropped_at_launch_is_not_blamed_on_something_else() {
+        assert_eq!(why_running(1), "paused while it was launching, which macOS can drop");
+        assert_eq!(why_running(600), "something else resumed it");
+    }
 
     #[test]
     fn a_woken_server_is_logged_as_woken_not_as_overdue() {
