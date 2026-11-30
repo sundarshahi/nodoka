@@ -322,7 +322,8 @@ fn extra_builds_wait_their_turn_then_run() {
     assert!(eventually(10, || stopped(b_pid)), "second build was not queued:\n{}\n{}", d.status(), d.log());
     assert!(!stopped(a_pid), "the first build must keep running");
     assert!(eventually(5, || children(b_pid).iter().all(|&c| stopped(c))), "the queued build's worker kept running");
-    assert!(d.status().contains("waiting for a slot"), "{}", d.status());
+    // the status is written at the end of the second the pause happened in
+    assert!(eventually(3, || d.status().contains("waiting for a slot")), "{}", d.status());
     drop(a); // first build finishes → the queued one starts
     assert!(eventually(10, || !stopped(b_pid)), "queued build never started:\n{}", d.log());
     // the build and its worker are resumed one after the other: give the worker its moment

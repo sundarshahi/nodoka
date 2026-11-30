@@ -198,7 +198,9 @@ Things that make recognition hard, and how they are handled:
 - **Disk cleaning** (`clean_dirs`, off when unset). A separate thread, hourly, so the 1-second loop
   never waits on it. When the disk holding the first folder has less than 25 GB free it runs every 5
   minutes and caches go after an hour idle instead of `clean_caches_after_hours` (a disk with 2.5 GB
-  left held 19 GB of `node_modules` in worktrees idle 6–22 hours). For each linked git worktree (a `.git` *file*; main checkouts are never touched)
+  left held 19 GB of `node_modules` in worktrees idle 6–22 hours). It also clears the Go build cache
+  (`go clean -cache`) and prunes uv's (`uv cache prune`) when either is over 1 GB and that tool isn't
+  running (Go's grew to 8.8 GB in three days). For each linked git worktree (a `.git` *file*; main checkouts are never touched)
   in those folders: idle means no git activity (the worktree's `index`, `HEAD` and `logs/HEAD` in its
   git folder) for `clean_caches_after_hours` (24) and no process of yours working in it or naming it on
   its command line. Then the ignored entries `git status --ignored` lists whose name is a rebuildable
@@ -295,7 +297,10 @@ Router, webpack, Angular, Next.js, Rails and Django woke 0.59–0.84 s after a s
   the system uses ([xnu](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_memorystatus_notify.c)).
   That level alone isn't enough: a 16 GB Mac lagging with 12 GB in swap, swapping 150 MB/s in and
   150 MB/s out, still reported *warn*. So the swap-in rate (`host_statistics64`, smoothed over about
-  10 s) raises it: 8 MB/s or more is warn, 32 MB/s or more is critical.
+  10 s) raises it: 8 MB/s or more is warn, 32 MB/s or more is critical. So does swap in use
+  (`vm.swapusage`): more than half of RAM swapped out is warn. A lagging 16 GB Mac with 70 MB free and
+  9.3 GB swapped out reported *normal*; macOS grows its swap to fit, so the share of swap in use
+  says nothing, the amount against RAM does.
 - **Linux:** critical when less than 8% of memory is available or `full avg10` in
   `/proc/pressure/memory` reaches 10%; warn under 20% available or `some avg10` at 10%. This acts before
   [earlyoom](https://github.com/rfjakob/earlyoom) (kills at 10% available and 10% free swap) and

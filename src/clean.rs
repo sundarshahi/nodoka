@@ -31,6 +31,47 @@ pub fn caches_after(configured: u64, free: Option<u64>) -> u64 {
     if configured > 0 && free.is_some_and(|f| f < LOW_DISK) { configured.min(3600) } else { configured }
 }
 
+/// Tool caches a nearly full disk gives back, each through the tool's own command: (tool, the
+/// command printing its cache folder, the command clearing it). Go's build cache grew to 8.8 GB in
+/// three days on a Mac with 18 GB free.
+const TOOL_CACHES: &[(&str, &[&str], &[&str])] =
+    &[("go", &["env", "GOCACHE"], &["clean", "-cache"]), ("uv", &["cache", "dir"], &["cache", "prune"])];
+
+/// While the disk is nearly full: tool caches over 1 GB are cleared, unless that tool runs now
+/// (a build reading its cache while it goes would fail). `running`: names of running programs.
+pub fn tool_caches(running: &[String], dry_run: bool) -> Vec<String> {
+    tool_caches_in(TOOL_CACHES, running, dry_run)
+}
+
+fn tool_caches_in(table: &[(&str, &[&str], &[&str])], running: &[String], dry_run: bool) -> Vec<String> {
+    let mut out = vec![];
+    for &(tool, dir_args, clean_args) in table {
+        let name = Path::new(tool).file_name().and_then(|n| n.to_str()).unwrap_or(tool);
+        if running.iter().any(|r| r == name) {
+            continue;
+        }
+        let Some(dir) = run(tool, dir_args).map(|s| PathBuf::from(s.trim())).filter(|d| d.is_absolute()) else {
+            continue;
+        };
+        let before = du(&dir);
+        if before < 1 << 30 {
+            continue;
+        }
+        if dry_run {
+            out.push(format!("clean           would clear {} of {name}'s cache ({})", gb(before), dir.display()));
+        } else if run(tool, clean_args).is_some() {
+            let freed = before.saturating_sub(du(&dir));
+            out.push(format!("clean           freed {} — {name}'s cache ({})", gb(freed), dir.display()));
+        }
+    }
+    out
+}
+
+fn run(tool: &str, args: &[&str]) -> Option<String> {
+    let o = Command::new(tool).args(args).output().ok()?;
+    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
 /// One pass. `in_use`: folders a running process works in or names on its command line.
 /// Returns log lines.
 pub fn pass(r: &Rules, in_use: &[String], now: u64) -> Vec<String> {
@@ -192,6 +233,36 @@ mod tests {
     fn git_ok(dir: &Path, args: &[&str]) {
         let o = Command::new("git").args(args).current_dir(dir).output().unwrap();
         assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_nearly_full_disk_clears_a_big_tool_cache_with_the_tools_own_command_unless_it_runs() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("nodoka-toolcache-{}", std::process::id()));
+        let cache = base.join("cache");
+        fs::create_dir_all(&cache).unwrap();
+        fs::File::create(cache.join("blob")).unwrap().set_len(2 << 30).unwrap(); // sparse: no real disk used
+        let tool = base.join("gofake");
+        let script = format!(
+            "#!/bin/sh\ncase \"$1\" in env) echo {};; clean) rm -f {}/*;; esac\n",
+            cache.display(),
+            cache.display()
+        );
+        fs::write(&tool, script).unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        let t = tool.to_str().unwrap();
+        let table: &[(&str, &[&str], &[&str])] = &[(t, &["env", "GOCACHE"], &["clean", "-cache"])];
+
+        assert!(tool_caches_in(table, &["gofake".into()], false).is_empty(), "never while the tool runs");
+        assert!(cache.join("blob").exists());
+        let dry = tool_caches_in(table, &[], true);
+        assert!(dry[0].contains("would clear 2.0 GB") && cache.join("blob").exists(), "{dry:?}");
+        let out = tool_caches_in(table, &[], false);
+        assert!(out[0].contains("freed 2.0 GB — gofake's cache"), "{out:?}");
+        assert!(!cache.join("blob").exists());
+        assert!(tool_caches_in(table, &[], false).is_empty(), "under 1 GB: left alone");
+        fs::remove_dir_all(&base).ok();
     }
 
     #[test]

@@ -140,7 +140,7 @@ pub fn pressure() -> u32 {
     let kernel = sysctl_u64("kern.memorystatus_vm_pressure_level").map(|v| v as u32).unwrap_or(1);
     let rate = swapin_rate();
     LAST_RATE.store(rate as u64, Ordering::Relaxed);
-    kernel.max(thrash_level(rate))
+    kernel.max(thrash_level(rate)).max(swap_level(swap_used().unwrap_or(0), mem_bytes()))
 }
 
 static LAST_RATE: AtomicU64 = AtomicU64::new(0);
@@ -190,6 +190,22 @@ fn vm_stats() -> Option<(libc::vm_statistics64, u64)> {
         libc::host_statistics64(mach_host_self(), libc::HOST_VM_INFO64, &mut vm as *mut _ as *mut i32, &mut n)
     };
     (r == 0).then(|| (vm, unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64))
+}
+
+/// Swapped out more than half of RAM: memory is short. macOS said "normal" with 70 MB free and
+/// 9.3 GB swapped out on a 16 GB Mac that lagged, while 14 agent sessions sat open. Its swap grows
+/// to fit, so the share of swap in use says nothing; the amount against RAM does.
+fn swap_level(used: u64, ram: u64) -> u32 {
+    if used >= ram / 2 { 2 } else { 1 }
+}
+
+fn swap_used() -> Option<u64> {
+    let mut x: libc::xsw_usage = unsafe { zeroed() };
+    let mut len = size_of::<libc::xsw_usage>();
+    let r = unsafe {
+        libc::sysctlbyname(c"vm.swapusage".as_ptr(), &mut x as *mut _ as *mut c_void, &mut len, std::ptr::null_mut(), 0)
+    };
+    (r == 0).then_some(x.xsu_used)
 }
 
 /// A few MB/s of swap-in is normal on a full Mac; tens of MB/s means everything waits on the disk.
@@ -372,6 +388,9 @@ mod tests {
         assert_eq!(super::thrash_level(150.0), 4, "the 150 MB/s measured on a lagging Mac is critical");
         assert_eq!(super::thrash_level(12.0), 2);
         assert_eq!(super::thrash_level(1.0), 1);
+        assert!(super::swap_used().is_some(), "can't read swap use");
+        assert_eq!(super::swap_level(9_300 << 20, 16 << 30), 2, "the lagging Mac: 9.3 GB out of 16 GB");
+        assert_eq!(super::swap_level(2 << 30, 16 << 30), 1, "a little swap is normal");
         let (a, b) = (super::swapin_rate(), super::swapin_rate());
         assert!(a >= 0.0 && b >= 0.0 && b.is_finite());
     }

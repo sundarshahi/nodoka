@@ -38,7 +38,8 @@ that keeps that from happening:
   idle for a day nodoka deletes what an install or build recreates (`node_modules`, `.next`,
   `.turbo`…, only if git ignores it). After a week the worktree itself goes, but only when nothing
   would be lost: no changes, its commit is on a remote, no other ignored files such as `.env`. When
-  the disk has less than 25 GB free, the wait for dependency folders drops from a day to an hour.
+  the disk has less than 25 GB free, the wait for dependency folders drops from a day to an hour, and
+  big Go and uv caches are cleared with the tools' own commands.
 - **Agent work yields to you.** While every core is busy, builds, tests, headless browsers and dev
   servers that coding agents started get lower priority; ones you started in a terminal keep theirs.
 - **A CPU budget for agents.** Builds, installs and dev servers that agents started share at most half
@@ -156,7 +157,7 @@ file in the project was saved, and once it slept again, a real HTTP request was 
 | Leaner memory settings for Node and Bun | ✓ | ✓ (and glibc's `MALLOC_ARENA_MAX=2`) | ✓ |
 | A few heavy jobs at a time | ✓ | ✓ | ✓ (suspend and resume) |
 | Idle servers sleep, wake on a request or saved file | ✓ (FSEvents) | ✓ (inotify) | — (can't see a waiting request) |
-| Low-memory brake | ✓ (kernel memory-pressure level and swap-in rate) | ✓ (pressure-stall information and available memory) | ✓ (free memory, commit limit, page-in rate) |
+| Low-memory brake | ✓ (kernel memory-pressure level, swap-in rate and swap in use) | ✓ (pressure-stall information and available memory) | ✓ (free memory, commit limit, page-in rate) |
 | Lower priority when every core is busy | ✓ (nice 10, kept until the job ends) | ✓ (nice 10, kept until the job ends) | ✓ (below-normal priority class) |
 | Starts at login | LaunchAgent | systemd user service | Run key, with a restarting supervisor |
 

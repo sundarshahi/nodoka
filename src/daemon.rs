@@ -191,6 +191,10 @@ pub fn run(opts: Options) {
                         dry_run,
                     };
                     crate::clean::pass(&rules, &crate::clean::in_use(), sys::now()).iter().for_each(|l| log(l));
+                    if low {
+                        let running: Vec<String> = sys::procs(sys::uid()).into_iter().map(|p| p.comm).collect();
+                        crate::clean::tool_caches(&running, dry_run).iter().for_each(|l| log(l));
+                    }
                 }
                 std::thread::sleep(Duration::from_secs(300));
             }
