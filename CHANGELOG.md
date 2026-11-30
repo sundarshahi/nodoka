@@ -12,6 +12,7 @@ and versions follow [Semantic Versioning](https://semver.org/).
   builds weren't held.
 - While the disk is nearly full, the Go build cache and uv's cache are cleared with the tools' own
   commands when over 1 GB and the tool isn't running. Go's grew to 8.8 GB in three days.
+  The helper looks for them in Homebrew's and Go's folders too: started at login, its PATH has neither.
 - A command that needed under 512 MB last time (rubocop on a few files: 100 MB) starts at once
   instead of queuing behind builds and tests, and takes no slot. Seven agent lint runs had queued;
   an editor hook that lints each edited file gives up after 60 s, as long as a queued job waits.

@@ -68,8 +68,26 @@ fn tool_caches_in(table: &[(&str, &[&str], &[&str])], running: &[String], dry_ru
 }
 
 fn run(tool: &str, args: &[&str]) -> Option<String> {
-    let o = Command::new(tool).args(args).output().ok()?;
+    let o = Command::new(tool).args(args).env("PATH", tool_path()).output().ok()?;
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
+/// Where developer tools live: the helper starts at login with launchd's PATH (/usr/bin:/bin:…),
+/// which has no Homebrew, so `go` and `uv` were never found and their caches never cleared.
+fn tool_path() -> String {
+    tool_path_from(&std::env::var("PATH").unwrap_or_default(), &std::env::var("HOME").unwrap_or_default())
+}
+
+fn tool_path_from(path: &str, home: &str) -> String {
+    let mut dirs: Vec<String> = path.split(':').map(str::to_string).collect();
+    for d in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/local/go/bin"] {
+        dirs.push(d.into());
+    }
+    for d in ["go/bin", ".local/bin", ".cargo/bin"] {
+        dirs.push(format!("{home}/{d}"));
+    }
+    dirs.retain(|d| !d.is_empty());
+    dirs.join(":")
 }
 
 /// One pass. `in_use`: folders a running process works in or names on its command line.
@@ -233,6 +251,14 @@ mod tests {
     fn git_ok(dir: &Path, args: &[&str]) {
         let o = Command::new("git").args(args).current_dir(dir).output().unwrap();
         assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    }
+
+    #[test]
+    fn tools_are_found_where_homebrew_and_go_put_them_even_from_a_bare_login_path() {
+        let p = tool_path_from("/usr/bin:/bin:/usr/sbin:/sbin", "/Users/me"); // launchd's
+        assert!(p.starts_with("/usr/bin:/bin:"), "{p}");
+        assert!(p.split(':').any(|d| d == "/opt/homebrew/bin"), "{p}");
+        assert!(p.split(':').any(|d| d == "/Users/me/go/bin"), "{p}");
     }
 
     #[cfg(unix)]
