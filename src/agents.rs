@@ -25,24 +25,33 @@ pub struct Session {
     pub terminal: bool,
     /// Already asked to exit.
     pub asked: bool,
+    chat: Option<PathBuf>,
 }
 
 impl Session {
-    /// `last_seen`: its last known activity, if older than now (a session open before nodoka started).
-    pub fn new(cpu: u64, children: HashSet<i32>, t: u64, terminal: bool, last_seen: Option<u64>) -> Self {
-        let idle_since = last_seen.map_or(t, |s| s.min(t));
-        Session { idle_since, cpu, at: t, children, mem: 0, terminal, asked: false }
+    /// `chat`: the file a Claude Code session saves its chat to. A session open before nodoka
+    /// started is idle since its last write there.
+    pub fn new(cpu: u64, children: HashSet<i32>, t: u64, terminal: bool, chat: Option<PathBuf>) -> Self {
+        let idle_since = chat.as_deref().and_then(modified).map_or(t, |s| s.min(t));
+        Session { idle_since, cpu, at: t, children, mem: 0, terminal, asked: false, chat }
     }
 
-    /// Working = it, or anything it started, used CPU, or it started a program of its own (a tool
-    /// call). `children` are its direct children only: a wait loop left running under one of them
+    /// Working = it started a program of its own (a tool call), or it wrote to its chat. Without a
+    /// known chat, CPU used by it or anything it started counts too. A session's own CPU isn't
+    /// work when its chat is known: an idle one swapped out is charged for being read back in each
+    /// time its editor tab is touched, which kept sessions idle for days from ever being closed.
+    /// `children` are its direct children only: a wait loop left running under one of them
     /// (`until ...; do sleep 10; done`) starts a new `sleep` every few seconds but is not work.
     pub fn sample(&mut self, cpu: u64, children: HashSet<i32>, t: u64) {
         let used = cpu.saturating_sub(self.cpu);
-        let busy = used > t.saturating_sub(self.at).max(WINDOW_S) * BUSY_NS_PER_S
-            || children.iter().any(|p| !self.children.contains(p));
+        let wrote = self.chat.as_deref().map(|c| modified(c).unwrap_or(0));
+        let busy = children.iter().any(|p| !self.children.contains(p))
+            || wrote.is_none() && used > t.saturating_sub(self.at).max(WINDOW_S) * BUSY_NS_PER_S;
         if busy {
             self.idle_since = t;
+        }
+        if let Some(w) = wrote {
+            self.idle_since = self.idle_since.max(w.min(t));
         }
         if busy || t.saturating_sub(self.at) >= WINDOW_S {
             (self.cpu, self.at) = (cpu, t);
@@ -60,9 +69,14 @@ impl Session {
     }
 }
 
-/// When a Claude Code session last wrote to its chat (seconds since the epoch). It keeps
-/// `sessions/<pid>.json` naming the chat, saved as `projects/<folder>/<id>.jsonl`.
-pub fn last_chat_write(pid: i32, env: &[String]) -> Option<u64> {
+/// Seconds since the epoch.
+fn modified(p: &std::path::Path) -> Option<u64> {
+    Some(fs::metadata(p).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs())
+}
+
+/// The file a Claude Code session saves its chat to. It keeps `sessions/<pid>.json` naming the
+/// chat, saved as `projects/<folder>/<id>.jsonl`.
+pub fn chat_file(pid: i32, env: &[String]) -> Option<PathBuf> {
     let dir = match env.iter().find_map(|e| e.strip_prefix("CLAUDE_CONFIG_DIR=")) {
         Some(d) => PathBuf::from(d),
         None => PathBuf::from(env.iter().find_map(|e| e.strip_prefix("HOME="))?).join(".claude"),
@@ -71,10 +85,7 @@ pub fn last_chat_write(pid: i32, env: &[String]) -> Option<u64> {
     // ponytail: one string field, read without a JSON parser
     let id = text.split("\"sessionId\":\"").nth(1)?.split('"').next()?;
     let chat = format!("{id}.jsonl");
-    fs::read_dir(dir.join("projects")).ok()?.flatten().find_map(|d| {
-        let m = fs::metadata(d.path().join(&chat)).ok()?.modified().ok()?;
-        Some(m.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs())
-    })
+    fs::read_dir(dir.join("projects")).ok()?.flatten().map(|d| d.path().join(&chat)).find(|p| p.is_file())
 }
 
 #[cfg(test)]
@@ -131,13 +142,36 @@ mod tests {
         chat.set_modified(two_days_ago).unwrap();
         let env = vec![format!("CLAUDE_CONFIG_DIR={}", dir.display())];
 
-        let last = last_chat_write(4242, &env);
+        let chat = chat_file(4242, &env);
         let now = crate::sys::now();
-        assert!(last.is_some_and(|l| now - l >= 2 * 86_400 - 5), "{last:?}");
-        let s = Session::new(0, tree(&[4242]), now, false, last);
+        let s = Session::new(0, tree(&[4242]), now, false, chat);
+        assert!(now - s.idle_since >= 2 * 86_400 - 5, "{}", s.idle_since);
         assert!(s.should_close(now, 86_400, 2), "idle two days: no need to wait another day");
-        assert_eq!(last_chat_write(4243, &env), None, "another process: unknown");
-        assert_eq!(Session::new(0, tree(&[1]), 100, false, Some(500)).idle_since, 100, "never in the future");
+        assert_eq!(chat_file(4243, &env), None, "another process: unknown");
+        assert_eq!(Session::new(0, tree(&[1]), 100, false, None).idle_since, 100, "chat unknown: idle from now");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_claude_session_is_idle_until_its_chat_is_written_however_much_cpu_it_uses() {
+        let dir = std::env::temp_dir().join(format!("nodoka-chat-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let chat = dir.join("abc-2.jsonl");
+        let f = fs::File::create(&chat).unwrap();
+        let now = crate::sys::now();
+        let at = |t: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(t);
+        f.set_modified(at(now - 2 * 86_400)).unwrap();
+
+        let mut s = Session::new(0, tree(&[10]), now - 86_400, false, Some(chat.clone()));
+        assert_eq!(s.idle_since, now - 2 * 86_400);
+        // read back in from swap when its editor tab was touched: 5 s of CPU in a minute
+        s.sample(5_000_000_000, tree(&[10]), now - 86_340);
+        assert_eq!(s.idle_since, now - 2 * 86_400, "its own CPU is not work");
+        s.sample(5_000_000_000, tree(&[10, 12]), now - 3600);
+        assert_eq!(s.idle_since, now - 3600, "it started a tool");
+        f.set_modified(at(now - 60)).unwrap();
+        s.sample(5_000_000_000, tree(&[10]), now);
+        assert_eq!(s.idle_since, now - 60, "it wrote to its chat");
         fs::remove_dir_all(&dir).ok();
     }
 }

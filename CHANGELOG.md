@@ -7,6 +7,9 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- A Claude Code session is idle until it writes to its chat or starts a tool; its own CPU no longer
+  counts. Swapped out, an idle session is charged CPU for being read back in when its editor tab is
+  touched, which kept ten sessions idle 29–45 hours from ever being closed on a lagging Mac.
 - macOS: more than half of RAM swapped out counts as memory pressure (*warn*). A lagging Mac with
   70 MB free and 9.3 GB swapped out reported *normal*, so idle agent sessions were never closed and
   builds weren't held.

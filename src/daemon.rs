@@ -620,8 +620,8 @@ pub fn run(opts: Options) {
                         .scope
                         .as_deref()
                         .is_none_or(|scope| env.iter().any(|e| e.strip_prefix("NODOKA_TEST=") == Some(scope)));
-                    let last = agents::last_chat_write(p.pid, &env);
-                    ours.then(|| agents::Session::new(cpu, tree.clone(), t, p.tty, last))
+                    let chat = agents::chat_file(p.pid, &env);
+                    ours.then(|| agents::Session::new(cpu, tree.clone(), t, p.tty, chat))
                 });
                 let Some(s) = entry else { continue };
                 s.sample(cpu, tree, t);

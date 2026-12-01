@@ -169,9 +169,12 @@ Things that make recognition hard, and how they are handled:
   are left alone.
 - **Idle agent sessions** (`close_idle_agents_after_hours`, off). Editors keep coding-agent sessions
   (`claude`, `codex`) open for days: each holds 200–300 MB plus its MCP helpers, and 32 sessions idle
-  for over a day once held 8 GB of a 16 GB Mac. A session is working when it or anything it started
-  used more than 2% of a core over a minute, or it started a program of its own (a tool call); an idle
-  session's own timers use under 1%. Only its direct children count as new programs: a wait loop an
+  for over a day once held 8 GB of a 16 GB Mac. A Claude Code session is working when it writes to its
+  chat or starts a program of its own (a tool call). Its own CPU doesn't count: swapped out, an idle
+  session is charged for being read back in each time its editor tab is touched, and one such minute
+  restarted its idle clock, so ten sessions idle 29–45 hours were never closed. Other agents are
+  working when they or anything they started used more than 2% of a core over a minute, or they
+  started a program; an idle session's own timers use under 1%. Only direct children count as new programs: a wait loop an
   agent left running (`until …; do sleep 10; done`) starts a new `sleep` every few seconds, and one that
   could never finish kept a session idle for 36 hours looking busy. Sessions idle 24 hours (or the set
   limit) are listed in `nodoka status`. With the setting on, one idle that long gets one SIGTERM while memory is at *warn* or worse; it exits
