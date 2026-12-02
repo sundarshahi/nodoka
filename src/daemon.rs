@@ -194,6 +194,10 @@ pub fn run(opts: Options) {
                     if low {
                         let running: Vec<String> = sys::procs(sys::uid()).into_iter().map(|p| p.comm).collect();
                         crate::clean::tool_caches(&running, dry_run).iter().for_each(|l| log(l));
+                        let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+                        // ponytail: Unix cache folders; Windows' %LOCALAPPDATA% when a user hits it there
+                        let roots = [home.join(".cache"), home.join("Library/Caches")];
+                        crate::clean::cargo_targets(&roots, &running, dry_run).iter().for_each(|l| log(l));
                     }
                 }
                 std::thread::sleep(Duration::from_secs(300));

@@ -7,6 +7,10 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- While the disk is nearly full, cargo build folders over 100 MB in `~/.cache` and
+  `~/Library/Caches` (marked by cargo's `CACHEDIR.TAG`) are deleted while cargo isn't running. Ten
+  under one tool's cache held 10 GB and left a Mac with 361 MB free, frozen.
+- A tool cache that frees nothing is no longer logged as "freed 0.0 GB" every 5 minutes.
 - A Claude Code session is idle until it writes to its chat or starts a tool; its own CPU no longer
   counts. Swapped out, an idle session is charged CPU for being read back in when its editor tab is
   touched, which kept ten sessions idle 29–45 hours from ever being closed on a lagging Mac.

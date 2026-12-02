@@ -60,9 +60,41 @@ fn tool_caches_in(table: &[(&str, &[&str], &[&str])], running: &[String], dry_ru
         if dry_run {
             out.push(format!("clean           would clear {} of {name}'s cache ({})", gb(before), dir.display()));
         } else if run(tool, clean_args).is_some() {
+            // uv's prune frees nothing when all it keeps is in use: logged every 5 minutes as 0.0 GB
             let freed = before.saturating_sub(du(&dir));
-            out.push(format!("clean           freed {} — {name}'s cache ({})", gb(freed), dir.display()));
+            if freed >= 100 << 20 {
+                out.push(format!("clean           freed {} — {name}'s cache ({})", gb(freed), dir.display()));
+            }
         }
+    }
+    out
+}
+
+/// While the disk is nearly full: cargo's build folders (marked by the CACHEDIR.TAG cargo writes)
+/// over 100 MB in the cache folders `roots` or one level down, unless cargo runs now. Builds
+/// pointed there with CARGO_TARGET_DIR are rebuilt on the next build; ten such folders under
+/// ~/.cache/bughunt, 10 GB, filled a disk to 361 MB and the Mac froze.
+pub fn cargo_targets(roots: &[PathBuf], running: &[String], dry_run: bool) -> Vec<String> {
+    if running.iter().any(|r| r == "cargo" || r == "rustc") {
+        return vec![];
+    }
+    let is_target = |d: &Path| fs::read_to_string(d.join("CACHEDIR.TAG")).is_ok_and(|s| s.contains("created by cargo"));
+    let mut found = vec![];
+    for d in roots.iter().filter_map(|r| fs::read_dir(r).ok()).flatten().flatten().map(|e| e.path()) {
+        if is_target(&d) {
+            found.push(d);
+        } else if let Ok(inner) = fs::read_dir(&d) {
+            found.extend(inner.flatten().map(|e| e.path()).filter(|p| is_target(p)));
+        }
+    }
+    let mut out = vec![];
+    for t in found {
+        let size = du(&t);
+        if size < 100 << 20 || !dry_run && fs::remove_dir_all(&t).is_err() {
+            continue;
+        }
+        let verb = if dry_run { "would free" } else { "freed" };
+        out.push(format!("clean           {verb} {} — cargo build folder {}", gb(size), t.display()));
     }
     out
 }
@@ -284,11 +316,45 @@ mod tests {
         assert!(cache.join("blob").exists());
         let dry = tool_caches_in(table, &[], true);
         assert!(dry[0].contains("would clear 2.0 GB") && cache.join("blob").exists(), "{dry:?}");
+        let freed_nothing: &[(&str, &[&str], &[&str])] = &[(t, &["env", "GOCACHE"], &["env", "GOCACHE"])];
+        assert!(tool_caches_in(freed_nothing, &[], false).is_empty(), "nothing freed: nothing logged");
         let out = tool_caches_in(table, &[], false);
         assert!(out[0].contains("freed 2.0 GB — gofake's cache"), "{out:?}");
         assert!(!cache.join("blob").exists());
         assert!(tool_caches_in(table, &[], false).is_empty(), "under 1 GB: left alone");
         fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn a_nearly_full_disk_clears_cargo_build_folders_in_the_cache_folders() {
+        let root = std::env::temp_dir().join(format!("nodoka-cargo-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let tag =
+            "Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n";
+        let make = |rel: &str, tag: &str, bytes: u64| {
+            let d = root.join(rel);
+            fs::create_dir_all(d.join("debug")).unwrap();
+            fs::write(d.join("CACHEDIR.TAG"), tag).unwrap();
+            fs::File::create(d.join("debug/blob")).unwrap().set_len(bytes).unwrap(); // sparse
+            d
+        };
+        let deep = make("tool/target-agent", tag, 2 << 30);
+        let top = make("app-target", tag, 1 << 30);
+        let small = make("tiny-target", tag, 1 << 20);
+        let models = make("hub", "Signature: 8a477f597d28d172789f06886806bc55\n", 2 << 30);
+        let roots = [root.clone(), root.join("missing")];
+
+        assert!(cargo_targets(&roots, &["cargo".into()], false).is_empty(), "never while cargo builds");
+        let dry = cargo_targets(&roots, &[], true);
+        assert_eq!(dry.len(), 2, "{dry:?}");
+        assert!(deep.exists() && top.exists());
+        let out = cargo_targets(&roots, &[], false);
+        assert!(out.iter().any(|l| l.contains("freed 2.0 GB") && l.contains("target-agent")), "{out:?}");
+        assert!(!deep.exists() && !top.exists(), "{out:?}");
+        assert!(root.join("tool").exists(), "only the build folder goes");
+        assert!(small.exists(), "under 100 MB: left alone");
+        assert!(models.exists(), "a cache another tool marked is not cargo's");
+        fs::remove_dir_all(&root).ok();
     }
 
     #[test]
