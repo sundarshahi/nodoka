@@ -44,6 +44,8 @@ pub struct Job {
     /// Long work found by how it behaves, not by a rule (a map build in Java): never asked to exit;
     /// paused or slowed, it is always resumed.
     pub keep: bool,
+    /// When a process in it began waiting at nodoka's gate, before its test code loaded (0: none is).
+    pub gate_since: u64,
 }
 
 impl Job {
@@ -68,6 +70,7 @@ impl Job {
             runner: false,
             ended: false,
             keep: false,
+            gate_since: 0,
         }
     }
 }
@@ -116,12 +119,19 @@ pub enum Action {
     Slow(usize, bool),
     /// Ask it to exit (SIGTERM).
     Stop(usize),
+    /// Let a test run waiting at the gate start.
+    Release(usize),
 }
 
 pub const ADMIT_WINDOW_S: u64 = 3;
 pub const MAX_PRESSURE_PAUSE_S: u64 = 600;
 pub const PRESSURE_STEP_S: u64 = 5;
 pub const CALM_BEFORE_RESUME_S: u64 = 20;
+
+/// Test runs going at once before a new one an agent starts waits at the gate, while memory is short.
+/// Eight agent test runs (rspec, rails test, vitest, go test) held 3.6 GB at once while a 16 GB Mac's
+/// swap was full and its load was 25 on 10 cores.
+pub const TEST_SLOTS: usize = 2;
 
 /// Needed less than this last time: starts at once and takes no slot. Half of 212 rubocop runs used
 /// under 100 MB, yet seven queued behind tests and builds, and an editor hook that lints each edited
@@ -190,6 +200,25 @@ pub fn decide(jobs: &mut [Job], sys: &mut Sys) -> Vec<Action> {
     // oldest first: stable FIFO order, and "who started first" wins
     let mut order: Vec<usize> = (0..jobs.len()).collect();
     order.sort_by_key(|&i| std::cmp::Reverse(jobs[i].age_s));
+
+    // 0. A test run waits at the gate (nodoka's Node and Ruby startup hook holds it before any test
+    //    code loads, so no test timer is running) while memory is short. It starts, first come first
+    //    served, when fewer than TEST_SLOTS test runs are going, or after `max_wait_s`, before its
+    //    agent's command times out. Never paused: a Vitest run paused once it had started failed 9 of 60
+    //    tests on their 5s timeouts. A terminal's runs and anything that isn't a test run go at once.
+    let mut tests =
+        jobs.iter().filter(|j| j.kind == Kind::Test && j.state == State::Running && j.gate_since == 0).count();
+    let mut gated: Vec<usize> = (0..jobs.len()).filter(|&i| jobs[i].gate_since > 0).collect();
+    gated.sort_by_key(|&i| jobs[i].gate_since);
+    for i in gated {
+        let j = &mut jobs[i];
+        let waited = now.saturating_sub(j.gate_since) >= sys.max_wait_s;
+        if j.kind != Kind::Test || j.terminal || !tight || tests < TEST_SLOTS || waited {
+            j.gate_since = 0;
+            tests += 1;
+            out.push(Action::Release(i));
+        }
+    }
 
     // 1. admission: a heavy job that just started waits if enough heavy jobs already run
     for &i in &order {
@@ -429,6 +458,32 @@ mod tests {
         unknown.expect = 0;
         let mut jobs = vec![job(Kind::Test, 5), job(Kind::Test, 5), job(Kind::Test, 5), unknown];
         assert_eq!(decide(&mut jobs, &mut s), vec![Action::Pause(3)], "never measured: it waits like before");
+    }
+
+    #[test]
+    fn an_agents_test_run_waits_at_the_gate_while_memory_is_short_and_two_are_going() {
+        let gated = |since| Job { gate_since: since, ..job(Kind::Test, 0) };
+        let mut jobs = vec![job(Kind::Test, 50), job(Kind::Test, 40), gated(98), gated(99)];
+        let mut s = sys(100, 4, 3);
+        assert_eq!(decide(&mut jobs, &mut s), vec![], "two test runs going: both wait, nothing is paused");
+        jobs.remove(0); // one finishes: the first to arrive goes
+        s.now = 101;
+        assert_eq!(decide(&mut jobs, &mut s), vec![Action::Release(1)]);
+        s.now = 158;
+        assert_eq!(decide(&mut jobs, &mut s), vec![]);
+        s.now = 159;
+        assert_eq!(decide(&mut jobs, &mut s), vec![Action::Release(2)], "after max_wait_s it goes anyway");
+
+        let terminal = Job { terminal: true, ..gated(99) };
+        let build = Job { kind: Kind::Build, ..gated(99) };
+        let mut jobs = vec![job(Kind::Test, 50), job(Kind::Test, 40), terminal, build];
+        let actions = decide(&mut jobs, &mut s);
+        assert!(actions.contains(&Action::Release(2)) && actions.contains(&Action::Release(3)), "{actions:?}");
+
+        let mut jobs = vec![job(Kind::Test, 50), job(Kind::Test, 40), gated(300)];
+        let mut s = sys(300, 2, 3);
+        s.last_critical = 270;
+        assert_eq!(decide(&mut jobs, &mut s), vec![Action::Release(2)], "calm for 30s: it goes");
     }
 
     #[test]

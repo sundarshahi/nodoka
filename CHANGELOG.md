@@ -5,6 +5,14 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Agents' test runs take turns while memory is critically low: a Jest, Vitest, rspec or `rails test`
+  run a coding agent starts waits until fewer than 2 test runs are going, at most `max_wait_seconds`.
+  It waits in nodoka's Node preload or a new Ruby hook (`RUBYOPT`), before any test code loads, so no
+  test timer runs; started test runs are still never paused. Eight agent test runs had held 3.6 GB at
+  once on a 16 GB Mac with full swap and a load of 25 on 10 cores.
+
 ### Changed
 
 - Idle worktrees lose phone-app build output too (`ios/Pods`, Android `build`, `.cxx` and

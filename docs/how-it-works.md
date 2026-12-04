@@ -40,6 +40,10 @@ nodoka lowers what they see, to half the cores (at least 2, because many tools c
   ([Node docs](https://github.com/nodejs/node/blob/108cbef0df492e8fb790942f608e8ca802564af3/doc/api/cli.md#L2980-L3001)),
   and Next keeps `--require` when it rebuilds `NODE_OPTIONS` for its workers. Measured cost: 0.7 ms per
   Node start. It is skipped inside Electron apps, which reject `NODE_OPTIONS`.
+- **Ruby:** [`preload/gate.rb`](../preload/gate.rb) is loaded into every Ruby process through
+  `RUBYOPT=-r…`. It only holds an agent's test run at its start while memory is short (see *Test runs
+  take turns at the gate*); every other Ruby program returns from it at once. It runs on macOS's own
+  Ruby 2.6 too.
 - **Native tools** read environment variables, set by `~/.nodoka/env.sh` only when unset (each one can
   only lower a default, never raise it):
 
@@ -106,7 +110,7 @@ Things that make recognition hard, and how they are handled:
 - **Admission.** At most `heavy_jobs` builds, tests and installs run at once (default: one per 5 GB of
   memory, at most half the cores); at memory-pressure *warn* the limit is halved, rounding up. A build or
   install that starts when the slots are full is paused within its first second and resumed first-in,
-  first-out. Test runs never wait (see below) but take a slot.
+  first-out. Test runs are never paused (see below) but take a slot.
   A command that needed under 512 MB last time (a lint of a few files) takes no slot and starts at
   once, unless memory is too short even for that: an editor hook that lints each edited file gives
   up after 60 s, as long as a queued job waits.
@@ -329,9 +333,21 @@ Router, webpack, Angular, Next.js, Rails and Django woke 0.59–0.84 s after a s
   and [Vitest](https://vitest.dev/config/testtimeout)). Builds survive it: Next.js retries a static page
   that took too long ([export/worker.ts](https://github.com/vercel/next.js/blob/v16.4.5/packages/next/src/export/worker.ts#L489-L531)).
   Holding test runs only at start isn't safe either: the helper looks once a second, and a real Vitest
-  suite (60 tests, 1.8 s) held behind a build failed 9 tests in one run out of three. So test runs never
-  wait; they still take a slot, so builds and installs wait for them. Measured after the change: 3 out of
-  3 runs passed.
+  suite (60 tests, 1.8 s) held behind a build failed 9 tests in one run out of three. So the helper never
+  holds a test run; they still take a slot, so builds and installs wait for them. Measured after the
+  change: 3 out of 3 runs passed.
+- **Test runs take turns at the gate.** Never holding them let eight agent test runs (rspec, `rails
+  test`, Vitest, `go test`) run at once and hold 3.6 GB while a 16 GB Mac's swap was full and its load
+  was 25 on 10 cores. So a test run holds itself, before its code loads: the Node preload (Jest and
+  Vitest) and the Ruby hook (rspec, `rails test`, `rake spec`, also under `bundle exec`) check
+  `~/.nodoka/pressure`. While it says *critical* — the helper keeps saying so until 20 calm seconds
+  after critical, as it does for builds — they write `~/.nodoka/gate/<pid>` and wait until the helper
+  deletes it. The helper lets the first to arrive go once fewer than 2 test runs are going, or after
+  `max_wait_seconds` (60) so the agent's command doesn't time out first; memory recovering lets all
+  of them go. No test timer has started while it waits, and no signal is sent. A run started from a
+  terminal, a watch mode, a test runner's own workers (`NODOKA_GATED` is set for everything a
+  released run starts) and anything that isn't a test run never wait. If the helper stops (the
+  pressure file is 30 s old) or 10 minutes pass, a waiting run starts by itself.
 
 ### Less memory per process
 

@@ -530,6 +530,31 @@ fn an_agents_test_run_that_sits_idle_is_asked_to_exit_but_an_idle_browser_is_not
 }
 
 #[test]
+fn an_agents_test_run_waits_at_the_gate_while_two_run_and_memory_is_short() {
+    let d = Daemon::start_env("gate", "max_wait_seconds = 60", &[("NODOKA_PRESSURE", "4")]);
+    let run = |n| ["node", "/app/node_modules/.bin/vitest", "run", n];
+    let a = Job(d.job(&run("a"), "idle"));
+    let _b = Job(d.job(&run("b"), "idle"));
+    let c = Job(d.job(&run("c"), "idle"));
+    // what the Node and Ruby startup hook does once the helper says memory is short
+    let short = eventually(10, || fs::read_to_string(d.home.join("pressure")).is_ok_and(|s| s.trim() == "4"));
+    assert!(short, "the hooks aren't told memory is short:\n{}", d.log());
+    let gate = d.home.join("gate");
+    fs::create_dir_all(&gate).unwrap();
+    let (file, stray) = (gate.join(c.0.id().to_string()), gate.join("999999"));
+    fs::write(&file, "").unwrap();
+    fs::write(&stray, "").unwrap();
+    assert!(eventually(10, || d.status().contains("waiting for a test slot")), "{}\n{}", d.status(), d.log());
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(file.exists(), "let go while two test runs were going:\n{}", d.log());
+    assert!(!stray.exists(), "a gate file no test run holds is left behind");
+    assert!(!stopped(c.0.id() as i32), "a waiting test run is never paused");
+    drop(a); // one finishes: the waiting one goes
+    assert!(eventually(10, || !file.exists()), "still waiting after a test run finished:\n{}", d.log());
+    assert!(d.log().contains("for a test slot"), "{}", d.log());
+}
+
+#[test]
 fn a_freezing_machine_pauses_even_a_slowed_build() {
     // already running when the freeze starts: a build that starts while memory is critical waits
     // before it starts instead

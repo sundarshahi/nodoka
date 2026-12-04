@@ -16,7 +16,7 @@ that keeps that from happening:
   others are told about half your cores, so one build can't take all of them — and only 2 while memory
   is short. Node and Bun processes also use their leaner memory settings.
 - **A few heavy jobs at a time.** Builds and installs beyond the limit wait their turn (at most a
-  minute) instead of all fighting for memory. Test runs start right away (a paused test fails its
+  minute) instead of all fighting for memory. Test runs are never paused (a paused test fails its
   timeouts) but count toward the limit.
 - **Idle servers sleep.** A dev server nobody has used for 10 minutes is paused; the next request — or
   the next file you save in its project — wakes it in under a second, so hot reload keeps working.
@@ -24,7 +24,10 @@ that keeps that from happening:
 - **Big jobs wait for memory before they start.** nodoka remembers how much memory each build, type
   check or install needed the last time it ran in that folder. While memory is short, the next run
   waits for room (at most a minute) instead of starting, growing and fighting your apps for memory.
-  Test runs never wait.
+- **Agents' test runs take turns while memory is short.** While memory is critically low, a Jest,
+  Vitest, rspec or `rails test` run a coding agent starts waits until fewer than 2 test runs are going
+  (at most a minute). It waits before any test code loads, so no test timer runs and nothing fails;
+  once started, a test run is never paused. Runs you start in a terminal never wait.
 - **A slow lane for low memory.** When memory gets critically low — or the machine keeps swapping to
   disk — busy builds keep running but only on spare CPU and disk time, so your editor and browser get
   their memory back from disk first and stay responsive. The build finishes, which frees its memory.
@@ -182,7 +185,7 @@ Everything works without configuration. `~/.nodoka/config` (created by `nodoka i
 optional settings; changes apply within a few seconds:
 
 ```ini
-heavy_jobs = 3            # builds/tests/installs at once; test runs count but never wait (default: 1 per 5 GB of memory, at most half your cores)
+heavy_jobs = 3            # builds/tests/installs at once; test runs count but are never paused (default: 1 per 5 GB of memory, at most half your cores)
 cpus = 4                  # worker/thread count each tool is told about (default: half your cores, at least 2; 2 while memory is short, explicit Jest/Vitest counts too)
 idle_sleep_minutes = 10   # 0 turns idle sleep off
 max_wait_seconds = 60     # a waiting job starts anyway after this long
@@ -248,14 +251,15 @@ On a 10-core, 16 GB MacBook, two runs of each:
   All builds exited 0.
 - **Builds and installs take turns:** `next build` and two `cargo build`s with one slot ran one after
   another in arrival order; all three exited 0.
-- **Test runs are never held:** a real Vitest suite (60 tests reading files and waiting on timers)
+- **Test runs are never held once they start:** a real Vitest suite (60 tests reading files and waiting on timers)
   started while a build held the only slot passed 3 times out of 3. While test runs could still be held,
   one run in three failed 9 tests on their 5 s timeouts.
 - **Lower priority is plain `nice`:** macOS's background priority made three parallel builds take 40 s
   instead of 8 s, because it confines work to the efficiency cores.
 - **The helper:** a 470 KB program (macOS; 600 KB on Linux) using about 3 MB of memory and under 1% of
   one core while watching a busy machine.
-- **The Node preload:** adds about 1 ms to each Node start (33.7 ms vs 32.6 ms for `node -e 0`).
+- **The Node preload:** adds about 1 ms to each Node start (33.7 ms vs 32.6 ms for `node -e 0`). The
+  Ruby hook made no difference we could measure (`ruby -e 0`: about 100 ms either way).
 
 ## Limits
 
@@ -274,14 +278,16 @@ On a 10-core, 16 GB MacBook, two runs of each:
   only matters while every core is busy.
 - **Memory can't go much below a build's working set.** Every remaining knob is a hard cap that crashes
   the build or a feature switched off. About −60% is the ceiling for one build; the big savings come from
-  jobs taking turns. Projects whose scripts set their own `NODE_OPTIONS` replace nodoka's Node settings
-  for those commands.
+  jobs taking turns. Projects whose scripts set their own `NODE_OPTIONS` (or `RUBYOPT`) replace nodoka's
+  Node settings (or its test-run gate) for those commands. The gate knows Jest, Vitest, rspec, `rails
+  test` and `rake spec`; other test runners (`pytest`, `go test`, `cargo test`) still never wait.
 - **A server that polls for file changes** keeps the CPU busy, so it only sleeps after nobody has visited
   it for three times the idle time.
 
 ## How it works
 
-Two parts. A tiny Node preload and a few environment variables (`CARGO_BUILD_JOBS`, `GOMAXPROCS`,
+Two parts. A tiny Node preload, a Ruby hook that holds an agent's test run at its start while memory
+is short, and a few environment variables (`CARGO_BUILD_JOBS`, `GOMAXPROCS`,
 `PYTHON_CPU_COUNT`, `TURBO_TASKS_AVAILABLE_PARALLELISM`…) make each tool start fewer workers. The
 background helper looks at your processes once a second, recognises dev work, groups each job with its
 child processes, and decides what may run. [docs/how-it-works.md](docs/how-it-works.md) explains each

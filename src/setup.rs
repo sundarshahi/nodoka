@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const PRELOAD: &str = include_str!("../preload/preload.cjs");
+const GATE: &str = include_str!("../preload/gate.rb");
 const MARK_START: &str = "# >>> nodoka >>>";
 const MARK_END: &str = "# <<< nodoka <<<";
 const EDITOR_MARK: &str = "// nodoka: don't watch generated folders";
@@ -52,6 +53,12 @@ fn bun_line(pre: &Path, line: impl Fn(&str) -> String) -> String {
     if pre.contains(char::is_whitespace) { String::new() } else { line(&format!("--preload={pre} --smol")) }
 }
 
+/// Ruby's test-run gate. RUBYOPT is split on spaces, so a path with one can't go in.
+fn ruby_line(dir: &Path, line: impl Fn(&str) -> String) -> String {
+    let gate = dir.join("gate.rb").display().to_string();
+    if gate.contains(char::is_whitespace) { String::new() } else { line(&format!("-r{gate}")) }
+}
+
 fn env_sh(dir: &Path, cpus: usize) -> String {
     let pre = dir.join("preload.cjs");
     let bin = dir.join("bin");
@@ -60,7 +67,7 @@ fn env_sh(dir: &Path, cpus: usize) -> String {
          if [ ! -e \"{off}\" ] && [ -z \"${{NODOKA_OFF:-}}\" ]; then\n\
          \x20 case \":$PATH:\" in *\":{bin}:\"*) ;; *) export PATH=\"{bin}:$PATH\" ;; esac\n\
          \x20 case \"${{NODE_OPTIONS:-}}\" in *nodoka/preload.cjs*) ;; *) export NODE_OPTIONS=\"--require=\\\"{pre}\\\" --max-semi-space-size={semi}${{NODE_OPTIONS:+ $NODE_OPTIONS}}\" ;; esac\n\
-         {bun}\
+         {bun}{ruby}\
          \x20 export NODOKA_CPUS=\"${{NODOKA_CPUS:-{cpus}}}\"\n",
         cfg = dir.join("config").display(),
         off = dir.join("off").display(),
@@ -69,6 +76,9 @@ fn env_sh(dir: &Path, cpus: usize) -> String {
         semi = semi_space_mb(),
         bun = bun_line(&pre, |opts| format!(
             "  case \"${{BUN_OPTIONS:-}}\" in *nodoka/preload.cjs*) ;; *) export BUN_OPTIONS=\"{opts}${{BUN_OPTIONS:+ $BUN_OPTIONS}}\" ;; esac\n"
+        )),
+        ruby = ruby_line(dir, |opt| format!(
+            "  case \"${{RUBYOPT:-}}\" in *nodoka/gate.rb*) ;; *) export RUBYOPT=\"{opt}${{RUBYOPT:+ $RUBYOPT}}\" ;; esac\n"
         )),
     );
     for (var, _) in CAPS {
@@ -87,7 +97,7 @@ fn env_fish(dir: &Path, cpus: usize) -> String {
          if not test -e \"{off}\"; and test -z \"$NODOKA_OFF\"\n\
          \x20   contains -- \"{bin}\" $PATH; or set -gx PATH \"{bin}\" $PATH\n\
          \x20   string match -q '*nodoka/preload.cjs*' -- \"$NODE_OPTIONS\"; or set -gx NODE_OPTIONS (string trim -- \"--require=\\\"{pre}\\\" --max-semi-space-size={semi} $NODE_OPTIONS\")\n\
-         {bun}\
+         {bun}{ruby}\
          \x20   set -q NODOKA_CPUS; or set -gx NODOKA_CPUS {cpus}\n",
         cfg = dir.join("config").display(),
         off = dir.join("off").display(),
@@ -96,6 +106,9 @@ fn env_fish(dir: &Path, cpus: usize) -> String {
         semi = semi_space_mb(),
         bun = bun_line(&pre, |opts| format!(
             "    string match -q '*nodoka/preload.cjs*' -- \"$BUN_OPTIONS\"; or set -gx BUN_OPTIONS (string trim -- \"{opts} $BUN_OPTIONS\")\n"
+        )),
+        ruby = ruby_line(dir, |opt| format!(
+            "    string match -q '*nodoka/gate.rb*' -- \"$RUBYOPT\"; or set -gx RUBYOPT (string trim -- \"{opt} $RUBYOPT\")\n"
         )),
     );
     for (var, _) in CAPS {
@@ -162,6 +175,7 @@ pub fn install(cfg: &Config) -> Result<(), String> {
             .map_err(|e| format!("copy the program to {}: {e}", bin.display()))?;
     }
     fs::write(dir.join("preload.cjs"), PRELOAD).map_err(|e| e.to_string())?;
+    fs::write(dir.join("gate.rb"), GATE).map_err(|e| e.to_string())?;
     fs::write(dir.join("env.sh"), env_sh(&dir, cfg.cpus)).map_err(|e| e.to_string())?;
     if !dir.join("config").exists() {
         fs::write(dir.join("config"), config::TEMPLATE).map_err(|e| e.to_string())?;
@@ -268,9 +282,10 @@ pub fn uninstall() {
             }
         }
     }
-    // Shells that are already open still point NODE_OPTIONS here; keep a no-op preload so Node keeps
-    // starting in them. Everything else goes.
+    // Shells that are already open still point NODE_OPTIONS and RUBYOPT here; keep no-op files so Node
+    // and Ruby keep starting in them. Everything else goes.
     fs::write(dir.join("preload.cjs"), "// nodoka was uninstalled\n").ok();
+    fs::write(dir.join("gate.rb"), "# nodoka was uninstalled\n").ok();
     for f in ["env.sh", "bin/nodoka", "bin/nodoka.exe", "status", "paused", "off"] {
         fs::remove_file(dir.join(f)).ok();
     }
@@ -636,6 +651,7 @@ mod tests {
         assert!(Path::new(path).is_file(), "Bun would look for {path:?} (BUN_OPTIONS={opts:?})");
         assert!(env_fish(&dir, 4).contains(&format!("--preload={} --smol", dir.join("preload.cjs").display())));
         assert!(!env_sh(Path::new("/h/my home/.nodoka"), 4).contains("BUN_OPTIONS"));
+        assert!(!env_sh(Path::new("/h/my home/.nodoka"), 4).contains("RUBYOPT"));
         fs::remove_dir_all(&dir).ok();
     }
 }

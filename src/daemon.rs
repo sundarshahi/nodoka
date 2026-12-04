@@ -205,6 +205,7 @@ pub fn run(opts: Options) {
         });
     }
     let mut last_status = String::new();
+    let mut shown_was = 0;
     let mut tick = 0u64;
     let (mut duty, mut last_tick) = (1.0f64, Instant::now());
 
@@ -468,10 +469,36 @@ pub fn run(opts: Options) {
             log(&format!("memory pressure {} → {}", level_name(st.level), level_name(level)));
             (st.level, st.level_since) = (level, t);
         }
-        // Node tools read this at start: short of memory → fewest workers. Rewritten every few
-        // seconds; the preload ignores it once it's 30s old (helper stopped).
-        if !opts.dry_run && (tick % 5 == 1 || st.level_since == t) {
-            fs::write(home.join("pressure"), level.to_string()).ok();
+        // Node tools read this at start: short of memory → fewest workers; 4 → a test run waits at
+        // the gate. It says 4 until 20 calm seconds after critical, as `decide` does (memory flips to
+        // warn for a second or two). Rewritten every few seconds; the hooks ignore it once it's 30s
+        // old (helper stopped).
+        let shown =
+            if t.saturating_sub(st.last_critical) < policy::CALM_BEFORE_RESUME_S { level.max(4) } else { level };
+        if !opts.dry_run && (tick % 5 == 1 || shown != shown_was) {
+            fs::write(home.join("pressure"), shown.to_string()).ok();
+            shown_was = shown;
+        }
+        // Test runs waiting at the gate: `gate/<pid>`, written by the Node and Ruby startup hook.
+        let gate = home.join("gate");
+        let mut waiting: HashMap<i32, u64> = HashMap::new();
+        for e in fs::read_dir(&gate).into_iter().flatten().flatten() {
+            if let Some(pid) = e.file_name().to_str().and_then(|n| n.parse().ok()) {
+                let since = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(secs).unwrap_or(t);
+                waiting.insert(pid, since.max(1));
+            }
+        }
+        let mut held = HashSet::new();
+        for tr in tracked.values_mut() {
+            let mine: Vec<(i32, u64)> = tr.tree.iter().filter_map(|(q, _)| Some((*q, *waiting.get(q)?))).collect();
+            held.extend(mine.iter().map(|m| m.0));
+            tr.job.gate_since = mine.iter().map(|m| m.1).min().unwrap_or(0);
+        }
+        // the process is gone, or no job holds it (not a test run after all)
+        for (pid, _) in
+            waiting.iter().filter(|(p, s)| !opts.dry_run && !held.contains(*p) && t.saturating_sub(**s) >= 2)
+        {
+            fs::remove_file(gate.join(pid.to_string())).ok();
         }
         st.now = t;
         st.avail = avail();
@@ -503,8 +530,27 @@ pub fn run(opts: Options) {
             write_ledger(&ledger, &tracked); // before any signal, so a crash can always be undone
         }
         for a in &actions {
-            let (Action::Pause(i) | Action::Resume(i) | Action::Bg(i, _) | Action::Slow(i, _) | Action::Stop(i)) = *a;
+            let (Action::Pause(i)
+            | Action::Resume(i)
+            | Action::Bg(i, _)
+            | Action::Slow(i, _)
+            | Action::Stop(i)
+            | Action::Release(i)) = *a;
             let tr = tracked.get_mut(&keys[i]).unwrap();
+            if let Action::Release(_) = a {
+                let mine: Vec<i32> = pids(&tr.tree).into_iter().filter(|q| waiting.contains_key(q)).collect();
+                let waited = mine.iter().map(|q| t.saturating_sub(waiting[q])).max().unwrap_or(0);
+                if waited >= 2 {
+                    log(&format!(
+                        "start           test pid {} — {} (waited {waited}s for a test slot)",
+                        keys[i].0, tr.label
+                    ));
+                }
+                if !opts.dry_run {
+                    mine.iter().for_each(|q| _ = fs::remove_file(gate.join(q.to_string())));
+                }
+                continue;
+            }
             if let Action::Pause(_) = a {
                 if tr.job.state == State::IdlePaused {
                     let socks = sys::sockets(&pids(&tr.tree));
@@ -526,6 +572,7 @@ pub fn run(opts: Options) {
                 Action::Slow(_, true) => "slow lane",
                 Action::Slow(_, false) => "full speed",
                 Action::Stop(_) => "stop",
+                Action::Release(_) => unreachable!(),
             };
             log(&format!("{what:<15} {} pid {} — {} ({})", tr.job.kind.name(), keys[i].0, tr.label, why(&tr.job, &st)));
             if opts.dry_run {
@@ -545,6 +592,7 @@ pub fn run(opts: Options) {
                         sys::signal(q, false);
                         sys::terminate(q);
                     }
+                    Action::Release(_) => {}
                 }
             }
             if tr.job.terminal && tr.noticed != tr.job.state {
@@ -976,6 +1024,7 @@ fn render(tracked: &HashMap<Key, Tracked>, st: &Sys, cores: usize) -> String {
     }
     for ((pid, _), tr) in rows {
         let state = match tr.job.state {
+            State::Running if tr.job.gate_since > 0 => "waiting for a test slot",
             State::Running if tr.job.slow => "running, slow lane",
             State::Running if tr.job.bg => "running, low priority",
             State::Running => "running",
@@ -1121,6 +1170,10 @@ fn save_peaks(path: &Path, peaks: &HashMap<(PathBuf, String), u64>) {
     if fs::write(&tmp, text).is_ok() {
         fs::rename(&tmp, path).ok();
     }
+}
+
+fn secs(m: SystemTime) -> Option<u64> {
+    m.duration_since(SystemTime::UNIX_EPOCH).ok().map(|d| d.as_secs())
 }
 
 fn mtime(p: &Path) -> Option<SystemTime> {

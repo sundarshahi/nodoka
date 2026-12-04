@@ -31,7 +31,7 @@ jobs:
       - uses: actions/checkout@v7
       - run: cargo test --all-targets --locked
         timeout-minutes: 12
-      - name: Node preload (worker cap, memory pressure, off switch)
+      - name: Node preload and Ruby hook (worker cap, memory pressure, test-run gate, off switch)
         run: node preload/test.cjs
 
   windows:
