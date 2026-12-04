@@ -192,12 +192,26 @@ pub fn run(opts: Options) {
                     };
                     crate::clean::pass(&rules, &crate::clean::in_use(), sys::now()).iter().for_each(|l| log(l));
                     if low {
-                        let running: Vec<String> = sys::procs(sys::uid()).into_iter().map(|p| p.comm).collect();
+                        let procs = sys::procs(sys::uid());
+                        let running: Vec<String> = procs.iter().map(|p| p.comm.clone()).collect();
                         crate::clean::tool_caches(&running, dry_run).iter().for_each(|l| log(l));
                         let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
                         // ponytail: Unix cache folders; Windows' %LOCALAPPDATA% when a user hits it there
                         let roots = [home.join(".cache"), home.join("Library/Caches")];
-                        crate::clean::cargo_targets(&roots, &running, dry_run).iter().for_each(|l| log(l));
+                        // every folder a cargo build ran in, from what each command needed
+                        let places: Vec<PathBuf> = load_peaks(&path.with_file_name("peaks"))
+                            .into_keys()
+                            .filter(|(_, label)| label.starts_with("cargo"))
+                            .map(|(dir, _)| dir)
+                            .collect();
+                        let building: Vec<PathBuf> = procs
+                            .iter()
+                            .filter(|p| p.comm == "cargo" || p.comm == "rustc")
+                            .filter_map(|p| sys::cwd(p.pid))
+                            .collect();
+                        crate::clean::cargo_targets(&roots, &places, &building, sys::now(), dry_run)
+                            .iter()
+                            .for_each(|l| log(l));
                     }
                 }
                 std::thread::sleep(Duration::from_secs(300));

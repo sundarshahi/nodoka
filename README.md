@@ -42,8 +42,9 @@ that keeps that from happening:
   `.turbo`…, CocoaPods and Android build output, cargo's `target`; only if git ignores it). After a week the worktree itself goes, but only when nothing
   would be lost: no changes, its commit is on a remote, no other ignored files such as `.env`. When
   the disk has less than 25 GB free, the wait for dependency folders drops from a day to an hour, and
-  big Go and uv caches are cleared with the tools' own commands, and cargo build folders in your
-  cache folders go while cargo isn't running.
+  big Go and uv caches are cleared with the tools' own commands, and Rust build folders (`target`)
+  no build has touched for an hour go: in your cache folders and in every project a cargo build ran
+  in. The next build there rebuilds it.
 - **Agent work yields to you.** While every core is busy, builds, tests, headless browsers and dev
   servers that coding agents started get lower priority; ones you started in a terminal keep theirs.
 - **A CPU budget for agents.** Builds, installs and dev servers that agents started share at most half

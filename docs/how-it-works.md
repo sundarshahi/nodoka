@@ -207,11 +207,15 @@ Things that make recognition hard, and how they are handled:
   minutes and caches go after an hour idle instead of `clean_caches_after_hours` (a disk with 2.5 GB
   left held 19 GB of `node_modules` in worktrees idle 6–22 hours). It also clears the Go build cache
   (`go clean -cache`) and prunes uv's (`uv cache prune`) when either is over 1 GB and that tool isn't
-  running (Go's grew to 8.8 GB in three days), and deletes cargo build folders over 100 MB in
-  `~/.cache` and `~/Library/Caches` or one level down — folders cargo marked with its `CACHEDIR.TAG`,
-  where builds pointed with `CARGO_TARGET_DIR` land — while no `cargo` or `rustc` runs (ten under
-  one tool's cache held 10 GB and left a Mac with 361 MB). Other folders marked as caches, such as
-  downloaded models, are left alone. For each linked git worktree (a `.git` *file*; main checkouts are never touched)
+  running (Go's grew to 8.8 GB in three days), and deletes cargo build folders over 100 MB — folders
+  cargo marked with its `CACHEDIR.TAG` — that are idle: nothing in them written for an hour, no build
+  holding cargo's lock (`<profile>/.cargo-lock`) and no `cargo` or `rustc` running in that project.
+  It looks in `~/.cache` and `~/Library/Caches` or one level down, where builds pointed with
+  `CARGO_TARGET_DIR` land (ten under one tool's cache held 10 GB and left a Mac with 361 MB), and at
+  the `target` folder of every folder a cargo build ran in (from `~/.nodoka/peaks`) or above it, up
+  to its repository (a project's own 12 GB debug build folder refilled a disk overnight). Agents
+  build all day, so waiting until no cargo runs anywhere never came. Other folders marked as caches,
+  such as downloaded models, are left alone. For each linked git worktree (a `.git` *file*; main checkouts are never touched)
   in those folders: idle means no git activity (the worktree's `index`, `HEAD` and `logs/HEAD` in its
   git folder) for `clean_caches_after_hours` (24) and no process of yours working in it or naming it on
   its command line. Then the ignored entries `git status --ignored` lists whose name is a rebuildable

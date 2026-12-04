@@ -96,14 +96,23 @@ fn tool_caches_in(table: &[(&str, &[&str], &[&str])], running: &[String], dry_ru
     out
 }
 
+/// A build folder nothing has written to for this long is idle.
+pub const CARGO_IDLE_S: u64 = 3600;
+
 /// While the disk is nearly full: cargo's build folders (marked by the CACHEDIR.TAG cargo writes)
-/// over 100 MB in the cache folders `roots` or one level down, unless cargo runs now. Builds
-/// pointed there with CARGO_TARGET_DIR are rebuilt on the next build; ten such folders under
-/// ~/.cache/bughunt, 10 GB, filled a disk to 361 MB and the Mac froze.
-pub fn cargo_targets(roots: &[PathBuf], running: &[String], dry_run: bool) -> Vec<String> {
-    if running.iter().any(|r| r == "cargo" || r == "rustc") {
-        return vec![];
-    }
+/// over 100 MB that no build has written to for an hour, no cargo holds and no cargo runs in. Found
+/// in the cache folders `roots` or one level down (CARGO_TARGET_DIR builds: ten under ~/.cache/bughunt,
+/// 10 GB, filled a disk to 361 MB and the Mac froze), and as `target` of each folder in `places` a
+/// cargo build ran in, or of a folder above it up to its repository: a project's own 12 GB debug
+/// build folder refilled a disk overnight. The next build there rebuilds it. `building`: where
+/// cargo and rustc run now.
+pub fn cargo_targets(
+    roots: &[PathBuf],
+    places: &[PathBuf],
+    building: &[PathBuf],
+    now: u64,
+    dry_run: bool,
+) -> Vec<String> {
     let mut found = vec![];
     for d in roots.iter().filter_map(|r| fs::read_dir(r).ok()).flatten().flatten().map(|e| e.path()) {
         if is_cargo_target(&d) {
@@ -112,8 +121,27 @@ pub fn cargo_targets(roots: &[PathBuf], running: &[String], dry_run: bool) -> Ve
             found.extend(inner.flatten().map(|e| e.path()).filter(|p| is_cargo_target(p)));
         }
     }
+    for p in places {
+        for a in p.ancestors().take(5) {
+            if is_cargo_target(&a.join("target")) {
+                found.push(a.join("target"));
+            }
+            if a.join(".git").exists() {
+                break;
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
     let mut out = vec![];
     for t in found {
+        let project = t.parent().unwrap_or(&t);
+        let busy = building.iter().any(|b| b.starts_with(project) || b.starts_with(&t))
+            || now.saturating_sub(newest(&t, 4)) < CARGO_IDLE_S
+            || locked(&t);
+        if busy {
+            continue;
+        }
         let size = du(&t);
         if size < 100 << 20 || !dry_run && fs::remove_dir_all(&t).is_err() {
             continue;
@@ -122,6 +150,45 @@ pub fn cargo_targets(roots: &[PathBuf], running: &[String], dry_run: bool) -> Ve
         out.push(format!("clean           {verb} {} — cargo build folder {}", gb(size), t.display()));
     }
     out
+}
+
+/// Latest change (epoch seconds) to `d` or anything `depth` levels inside: cargo writes its outputs
+/// to `target/<profile>/deps`, `.fingerprint` and `incremental`, or one level deeper for a target triple.
+fn newest(d: &Path, depth: u32) -> u64 {
+    let own = fs::symlink_metadata(d)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    if depth == 0 {
+        return own;
+    }
+    let inner = fs::read_dir(d).into_iter().flatten().flatten();
+    inner
+        .map(|e| newest(&e.path(), if e.file_type().is_ok_and(|t| t.is_dir()) { depth - 1 } else { 0 }))
+        .fold(own, u64::max)
+}
+
+/// A cargo build holds `<profile>/.cargo-lock` while it runs, also one started from elsewhere with
+/// CARGO_TARGET_DIR that hasn't written anything yet.
+#[cfg(unix)]
+fn locked(t: &Path) -> bool {
+    use std::os::fd::AsRawFd;
+    let profiles = fs::read_dir(t).into_iter().flatten().flatten().map(|e| e.path());
+    let locks = profiles.flat_map(|p| {
+        let inner = fs::read_dir(&p).into_iter().flatten().flatten().map(|e| e.path().join(".cargo-lock"));
+        std::iter::once(p.join(".cargo-lock")).chain(inner)
+    });
+    locks.filter_map(|l| fs::File::open(l).ok()).any(|f| {
+        // released when `f` closes
+        unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) != 0 }
+    })
+}
+
+// ponytail: Windows goes by the hour without writes; check its lock when someone cleans there
+#[cfg(not(unix))]
+fn locked(_: &Path) -> bool {
+    false
 }
 
 fn run(tool: &str, args: &[&str]) -> Option<String> {
@@ -368,17 +435,61 @@ mod tests {
         let small = make("tiny-target", tag, 1 << 20);
         let models = make("hub", "Signature: 8a477f597d28d172789f06886806bc55\n", 2 << 30);
         let roots = [root.clone(), root.join("missing")];
+        let now = crate::sys::now();
+        let later = now + CARGO_IDLE_S + 60;
 
-        assert!(cargo_targets(&roots, &["cargo".into()], false).is_empty(), "never while cargo builds");
-        let dry = cargo_targets(&roots, &[], true);
+        assert!(cargo_targets(&roots, &[], &[], now, false).is_empty(), "built under an hour ago: kept");
+        let dry = cargo_targets(&roots, &[], &[], later, true);
         assert_eq!(dry.len(), 2, "{dry:?}");
         assert!(deep.exists() && top.exists());
-        let out = cargo_targets(&roots, &[], false);
+        let out = cargo_targets(&roots, &[], &[], later, false);
         assert!(out.iter().any(|l| l.contains("freed 2.0 GB") && l.contains("target-agent")), "{out:?}");
         assert!(!deep.exists() && !top.exists(), "{out:?}");
         assert!(root.join("tool").exists(), "only the build folder goes");
         assert!(small.exists(), "under 100 MB: left alone");
         assert!(models.exists(), "a cache another tool marked is not cargo's");
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_nearly_full_disk_clears_an_idle_projects_cargo_build_folder_but_never_one_in_use() {
+        let root = std::env::temp_dir().join(format!("nodoka-cargoproj-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let project = |name: &str| {
+            let p = root.join(name);
+            fs::create_dir_all(p.join(".git")).unwrap();
+            fs::create_dir_all(p.join("crates/core")).unwrap();
+            fs::create_dir_all(p.join("target/debug/deps")).unwrap();
+            fs::write(
+                p.join("target/CACHEDIR.TAG"),
+                "Signature: 8a477f597d28d172789f06886806bc55\n# created by cargo.\n",
+            )
+            .unwrap();
+            fs::File::create(p.join("target/debug/deps/libx.rlib")).unwrap().set_len(1 << 30).unwrap();
+            fs::write(p.join("target/debug/.cargo-lock"), "").unwrap();
+            p
+        };
+        let (idle, building, held) = (project("idle"), project("building"), project("held"));
+        // where cargo ran: a workspace member, so the build folder is one level up
+        let places: Vec<PathBuf> = [&idle, &building, &held].iter().map(|p| p.join("crates/core")).collect();
+        let later = crate::sys::now() + CARGO_IDLE_S + 60;
+        #[cfg(unix)]
+        let lock = {
+            use std::os::fd::AsRawFd;
+            let f = fs::File::open(held.join("target/debug/.cargo-lock")).unwrap();
+            assert_eq!(unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+            f
+        };
+        let out = cargo_targets(&[], &places, &[building.join("crates/core")], later, false);
+        assert!(!idle.join("target").exists(), "{out:?}");
+        assert!(out.iter().any(|l| l.contains("freed 1.0 GB")), "{out:?}");
+        assert!(idle.join("crates/core").exists(), "only the build folder goes");
+        assert!(building.join("target").exists(), "cargo runs in that project");
+        #[cfg(unix)]
+        {
+            assert!(held.join("target").exists(), "a build holds its lock");
+            drop(lock);
+        }
         fs::remove_dir_all(&root).ok();
     }
 

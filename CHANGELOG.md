@@ -18,9 +18,11 @@ and versions follow [Semantic Versioning](https://semver.org/).
 - Idle worktrees lose phone-app build output too (`ios/Pods`, Android `build`, `.cxx` and
   `.gradle` folders) and cargo `target` folders cargo marked. Two worktrees held 7.6 GB of it, and
   counted as other ignored files it kept them from ever being removed.
-- While the disk is nearly full, cargo build folders over 100 MB in `~/.cache` and
-  `~/Library/Caches` (marked by cargo's `CACHEDIR.TAG`) are deleted while cargo isn't running. Ten
-  under one tool's cache held 10 GB and left a Mac with 361 MB free, frozen.
+- While the disk is nearly full, cargo build folders over 100 MB (marked by cargo's `CACHEDIR.TAG`)
+  that no build has written to for an hour, no build holds and no cargo runs in are deleted: in
+  `~/.cache` and `~/Library/Caches`, and in every project a cargo build ran in. Ten under one tool's
+  cache held 10 GB and left a Mac with 361 MB free, frozen; a project's own 12 GB debug build folder
+  refilled a disk overnight.
 - A tool cache that frees nothing is no longer logged as "freed 0.0 GB" every 5 minutes.
 - A Claude Code session is idle until it writes to its chat or starts a tool; its own CPU no longer
   counts. Swapped out, an idle session is charged CPU for being read back in when its editor tab is
