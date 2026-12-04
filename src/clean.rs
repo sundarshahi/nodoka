@@ -10,8 +10,34 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Rebuilt by an install or the next build.
-const CACHES: &[&str] = &["node_modules", ".next", ".turbo", ".nuxt", ".svelte-kit", ".parcel-cache", ".vite"];
+/// Rebuilt by an install or the next build: a folder of this name, or ending in this path. Phone
+/// app builds left 4.8 GB of CocoaPods and 2.8 GB of Android build output in two worktrees, and
+/// as "other ignored files" they also kept the worktrees from ever being removed.
+const CACHES: &[&str] = &[
+    "node_modules",
+    ".next",
+    ".turbo",
+    ".nuxt",
+    ".svelte-kit",
+    ".parcel-cache",
+    ".vite",
+    "ios/Pods",
+    "android/app/build",
+    "android/build",
+    "android/app/.cxx",
+    "android/.gradle",
+];
+
+/// A git-ignored folder `p` (relative to worktree `w`) a tool rebuilds. `target` only when cargo
+/// marked it: the name alone could be anything.
+fn is_cache(w: &Path, p: &str) -> bool {
+    CACHES.iter().any(|c| p == *c || p.ends_with(&format!("/{c}")))
+        || p.rsplit('/').next() == Some("target") && is_cargo_target(&w.join(p))
+}
+
+fn is_cargo_target(d: &Path) -> bool {
+    fs::read_to_string(d.join("CACHEDIR.TAG")).is_ok_and(|s| s.contains("created by cargo"))
+}
 
 pub struct Rules {
     pub dirs: Vec<PathBuf>,
@@ -78,13 +104,12 @@ pub fn cargo_targets(roots: &[PathBuf], running: &[String], dry_run: bool) -> Ve
     if running.iter().any(|r| r == "cargo" || r == "rustc") {
         return vec![];
     }
-    let is_target = |d: &Path| fs::read_to_string(d.join("CACHEDIR.TAG")).is_ok_and(|s| s.contains("created by cargo"));
     let mut found = vec![];
     for d in roots.iter().filter_map(|r| fs::read_dir(r).ok()).flatten().flatten().map(|e| e.path()) {
-        if is_target(&d) {
+        if is_cargo_target(&d) {
             found.push(d);
         } else if let Ok(inner) = fs::read_dir(&d) {
-            found.extend(inner.flatten().map(|e| e.path()).filter(|p| is_target(p)));
+            found.extend(inner.flatten().map(|e| e.path()).filter(|p| is_cargo_target(p)));
         }
     }
     let mut out = vec![];
@@ -225,7 +250,7 @@ fn ignored(w: &Path) -> (Vec<String>, Vec<String>) {
     out.lines()
         .filter_map(|l| l.strip_prefix("!! "))
         .map(|p| p.trim_end_matches('/').to_string())
-        .partition(|p| CACHES.contains(&p.rsplit('/').next().unwrap_or(p)))
+        .partition(|p| is_cache(w, p))
 }
 
 fn keep_reason(w: &Path, others: &[String]) -> Option<String> {
@@ -430,6 +455,54 @@ mod tests {
         assert!(trees.join("has-env/.env").exists(), "ignored files are never deleted");
         assert!(trees.join("in-use/node_modules/pkg/i.js").exists(), "in use: untouched");
         assert!(repo.join(".gitignore").exists(), "the main checkout is never touched");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn phone_app_and_rust_build_output_counts_as_a_cache_but_other_build_folders_dont() {
+        let base = std::env::temp_dir().join(format!("nodoka-mobile-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (repo, trees) = (base.join("repo"), base.join("trees"));
+        fs::create_dir_all(&trees).unwrap();
+        git_ok(&base, &["init", "-q", "--bare", "remote.git"]);
+        git_ok(&base, &["init", "-q", "-b", "main", "repo"]);
+        for kv in [["user.email", "t@t"], ["user.name", "t"], ["commit.gpgsign", "false"]] {
+            git_ok(&repo, &["config", kv[0], kv[1]]);
+        }
+        fs::write(repo.join(".gitignore"), "Pods/\nbuild/\n.cxx/\n.gradle/\ntarget/\n").unwrap();
+        git_ok(&repo, &["add", "."]);
+        git_ok(&repo, &["commit", "-qm", "one"]);
+        git_ok(&repo, &["remote", "add", "origin", "../remote.git"]);
+        git_ok(&repo, &["push", "-q", "origin", "main"]);
+        let tag =
+            "Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n";
+        for name in ["app", "other"] {
+            git_ok(&repo, &["worktree", "add", "-q", &format!("../trees/{name}"), "-b", name, "main"]);
+        }
+        let app = trees.join("app");
+        for d in ["ios/Pods/A", "android/app/build/out", "android/app/.cxx/x", "android/.gradle/8", "target/debug"] {
+            fs::create_dir_all(app.join(d)).unwrap();
+            fs::write(app.join(d).join("f"), "x").unwrap();
+        }
+        fs::write(app.join("target/CACHEDIR.TAG"), tag).unwrap();
+        let other = trees.join("other");
+        fs::create_dir_all(other.join("build")).unwrap();
+        fs::write(other.join("build/report.pdf"), "x").unwrap();
+        fs::create_dir_all(other.join("target")).unwrap();
+        fs::write(other.join("target/notes"), "x").unwrap();
+
+        let rules = Rules { dirs: vec![trees.clone()], caches_after_s: 3600, worktrees_after_s: 0, dry_run: false };
+        let log = pass(&rules, &[], sys::now() + 2 * 86400).join("\n");
+        for d in ["ios/Pods", "android/app/build", "android/app/.cxx", "android/.gradle", "target"] {
+            assert!(!app.join(d).exists(), "{d} freed\n{log}");
+        }
+        assert!(other.join("build/report.pdf").exists(), "a build folder outside android/ is kept\n{log}");
+        assert!(other.join("target/notes").exists(), "a target folder cargo didn't make is kept\n{log}");
+
+        let rules = Rules { worktrees_after_s: 86400, ..rules };
+        let log = pass(&rules, &[], sys::now() + 2 * 86400).join("\n");
+        assert!(!app.exists(), "nothing left to lose: removed\n{log}");
+        assert!(other.exists(), "its own ignored files keep it\n{log}");
         let _ = fs::remove_dir_all(&base);
     }
 }

@@ -7,6 +7,9 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Idle worktrees lose phone-app build output too (`ios/Pods`, Android `build`, `.cxx` and
+  `.gradle` folders) and cargo `target` folders cargo marked. Two worktrees held 7.6 GB of it, and
+  counted as other ignored files it kept them from ever being removed.
 - While the disk is nearly full, cargo build folders over 100 MB in `~/.cache` and
   `~/Library/Caches` (marked by cargo's `CACHEDIR.TAG`) are deleted while cargo isn't running. Ten
   under one tool's cache held 10 GB and left a Mac with 361 MB free, frozen.

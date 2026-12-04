@@ -36,7 +36,7 @@ that keeps that from happening:
 - **Idle worktrees give their disk back.** Coding agents make a git worktree per task and install
   1–2 GB of dependencies into each. List the folders that hold them in `clean_dirs`, and in a worktree
   idle for a day nodoka deletes what an install or build recreates (`node_modules`, `.next`,
-  `.turbo`…, only if git ignores it). After a week the worktree itself goes, but only when nothing
+  `.turbo`…, CocoaPods and Android build output, cargo's `target`; only if git ignores it). After a week the worktree itself goes, but only when nothing
   would be lost: no changes, its commit is on a remote, no other ignored files such as `.env`. When
   the disk has less than 25 GB free, the wait for dependency folders drops from a day to an hour, and
   big Go and uv caches are cleared with the tools' own commands, and cargo build folders in your
