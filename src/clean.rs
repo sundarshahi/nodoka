@@ -136,20 +136,46 @@ pub fn cargo_targets(
     let mut out = vec![];
     for t in found {
         let project = t.parent().unwrap_or(&t);
-        let busy = building.iter().any(|b| b.starts_with(project) || b.starts_with(&t))
-            || now.saturating_sub(newest(&t, 4)) < CARGO_IDLE_S
-            || locked(&t);
-        if busy {
+        if building.iter().any(|b| b.starts_with(project) || b.starts_with(&t)) || locked(&t) {
+            continue;
+        }
+        let verb = if dry_run { "would free" } else { "freed" };
+        if now.saturating_sub(newest(&t, 4)) < CARGO_IDLE_S {
+            let size = leftover_objects(&t, dry_run);
+            if size >= 100 << 20 {
+                out.push(format!(
+                    "clean           {verb} {} — interrupted builds' leftovers in {}",
+                    gb(size),
+                    t.display()
+                ));
+            }
             continue;
         }
         let size = du(&t);
         if size < 100 << 20 || !dry_run && fs::remove_dir_all(&t).is_err() {
             continue;
         }
-        let verb = if dry_run { "would free" } else { "freed" };
         out.push(format!("clean           {verb} {} — cargo build folder {}", gb(size), t.display()));
     }
     out
+}
+
+/// rustc writes each piece of a crate to `<profile>/deps/*.rcgu.o` and deletes it once linked, so
+/// with no build running any left there are from builds that were stopped: 39,245 of them, 9.3 GB,
+/// in one project's build folder in two hours of agents' builds being cut off. Bytes removed.
+fn leftover_objects(t: &Path, dry_run: bool) -> u64 {
+    let profiles = fs::read_dir(t).into_iter().flatten().flatten().map(|e| e.path());
+    let deps = profiles.flat_map(|p| {
+        let inner = fs::read_dir(&p).into_iter().flatten().flatten().map(|e| e.path().join("deps"));
+        std::iter::once(p.join("deps")).chain(inner)
+    });
+    let objects = deps.flat_map(|d| fs::read_dir(d).into_iter().flatten().flatten());
+    objects
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".rcgu.o"))
+        .filter_map(|e| Some((e.metadata().ok()?.len(), e.path())))
+        .filter(|(_, p)| dry_run || fs::remove_file(p).is_ok())
+        .map(|(n, _)| n)
+        .sum()
 }
 
 /// Latest change (epoch seconds) to `d` or anything `depth` levels inside: cargo writes its outputs
@@ -490,6 +516,37 @@ mod tests {
             assert!(held.join("target").exists(), "a build holds its lock");
             drop(lock);
         }
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_recent_build_folder_loses_only_stopped_builds_leftovers_and_only_with_no_build_running() {
+        let root = std::env::temp_dir().join(format!("nodoka-leftovers-{}", std::process::id()));
+        let project = |name: &str| {
+            let p = root.join(name);
+            let deps = p.join("target/debug/deps");
+            fs::create_dir_all(p.join(".git")).unwrap();
+            fs::create_dir_all(&deps).unwrap();
+            fs::write(
+                p.join("target/CACHEDIR.TAG"),
+                "Signature: 8a477f597d28d172789f06886806bc55\n# created by cargo.\n",
+            )
+            .unwrap();
+            fs::File::create(deps.join("libx.rlib")).unwrap().set_len(1 << 30).unwrap();
+            fs::File::create(deps.join("x-0123456789abcdef.x.a1b2c3-cgu.0.rcgu.o"))
+                .unwrap()
+                .set_len(200 << 20)
+                .unwrap();
+            p
+        };
+        let (stopped, building) = (project("stopped"), project("building"));
+        let o = |p: &Path| p.join("target/debug/deps/x-0123456789abcdef.x.a1b2c3-cgu.0.rcgu.o");
+        let places = [stopped.clone(), building.clone()];
+        let out = cargo_targets(&[], &places, std::slice::from_ref(&building), crate::sys::now(), false);
+        assert!(!o(&stopped).exists(), "{out:?}");
+        assert!(stopped.join("target/debug/deps/libx.rlib").exists(), "a recent build's output stays");
+        assert!(out.iter().any(|l| l.contains("freed 0.2 GB — interrupted builds' leftovers")), "{out:?}");
+        assert!(o(&building).exists(), "a running build's pieces stay");
         fs::remove_dir_all(&root).ok();
     }
 

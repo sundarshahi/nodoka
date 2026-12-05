@@ -12,6 +12,10 @@ and versions follow [Semantic Versioning](https://semver.org/).
   It waits in nodoka's Node preload or a new Ruby hook (`RUBYOPT`), before any test code loads, so no
   test timer runs; started test runs are still never paused. Eight agent test runs had held 3.6 GB at
   once on a 16 GB Mac with full swap and a load of 25 on 10 cores.
+- While the disk is nearly full, a cargo build folder used in the last hour loses the `.rcgu.o`
+  pieces stopped builds left in `deps` when no build runs there. rustc deletes them itself once a
+  crate is linked; agents' cut-off builds had left 39,245 of them, 9.3 GB, in two hours, and the
+  Mac ran out of memory with no disk left for swap.
 
 ### Changed
 
