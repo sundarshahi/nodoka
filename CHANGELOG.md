@@ -16,6 +16,10 @@ and versions follow [Semantic Versioning](https://semver.org/).
   pieces stopped builds left in `deps` when no build runs there. rustc deletes them itself once a
   crate is linked; agents' cut-off builds had left 39,245 of them, 9.3 GB, in two hours, and the
   Mac ran out of memory with no disk left for swap.
+- While the disk is nearly full, once an hour: the local Postgres's test databases ("test" a word
+  of the name) whose files nothing wrote to for three days are dropped, and container images no
+  container uses that are over a day old are pruned on the current docker context. Agents had left
+  614 test databases (36 GB) and 34 unused images (4.6 GB) on one Mac.
 
 ### Changed
 

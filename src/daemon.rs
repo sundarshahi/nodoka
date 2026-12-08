@@ -170,7 +170,7 @@ pub fn run(opts: Options) {
     if opts.scope.is_none() {
         let (path, dry_run) = (cfg_path.clone(), opts.dry_run);
         std::thread::spawn(move || {
-            let (mut last, mut was_low) = (0u64, false);
+            let (mut last, mut last_hourly, mut was_low) = (0u64, 0u64, false);
             loop {
                 let c = config::load(&path);
                 let free = c.clean_dirs.first().and_then(|d| sys::disk_free(d));
@@ -212,6 +212,12 @@ pub fn run(opts: Options) {
                         crate::clean::cargo_targets(&roots, &places, &building, sys::now(), dry_run)
                             .iter()
                             .for_each(|l| log(l));
+                        // hourly: asking the container engine wakes its sleeping VM
+                        if sys::now().saturating_sub(last_hourly) >= 3600 {
+                            last_hourly = sys::now();
+                            crate::clean::test_databases(sys::now(), dry_run).iter().for_each(|l| log(l));
+                            crate::clean::container_images(dry_run).iter().for_each(|l| log(l));
+                        }
                     }
                 }
                 std::thread::sleep(Duration::from_secs(300));

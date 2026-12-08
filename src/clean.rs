@@ -96,6 +96,71 @@ fn tool_caches_in(table: &[(&str, &[&str], &[&str])], running: &[String], dry_ru
     out
 }
 
+/// A test database nothing has written to for this long is idle.
+pub const TEST_DB_IDLE_S: u64 = 3 * 86400;
+
+/// A database a test run made: "test" is a word of its name (crm_test, crm_test-3, crm_test_r2,
+/// crm_test6), so not hrms_pentest2.
+fn is_test_db(name: &str) -> bool {
+    name.split(['_', '-']).any(|w| w.strip_prefix("test").is_some_and(|r| r.chars().all(|c| c.is_ascii_digit())))
+}
+
+/// While the disk is nearly full: the local Postgres's test databases nothing wrote to for three
+/// days. Agents make one per worktree and test worker and never drop them: 614 databases, 36 GB, on
+/// one Mac. A test run makes its database again; one in use refuses to drop and stays. Its age is
+/// read from its files, so a server whose data folder isn't on this machine is left alone.
+pub fn test_databases(now: u64, dry_run: bool) -> Vec<String> {
+    let psql = |sql: &str| run("psql", &["-X", "-At", "-d", "postgres", "-c", sql]);
+    let (Some(dir), Some(rows)) = (
+        psql("show data_directory"),
+        psql("select oid || '|' || datname from pg_database where datallowconn and not datistemplate"),
+    ) else {
+        return vec![];
+    };
+    let dbs: Vec<(String, String)> =
+        rows.lines().filter_map(|l| l.split_once('|')).map(|(o, n)| (o.into(), n.into())).collect();
+    let gone: Vec<u64> = idle_test_dbs(&dbs, &Path::new(dir.trim()).join("base"), now)
+        .into_iter()
+        .filter(|(name, _)| dry_run || psql(&format!("DROP DATABASE \"{}\"", name.replace('"', "\"\""))).is_some())
+        .map(|(_, size)| size)
+        .collect();
+    let verb = if dry_run { "would free" } else { "freed" };
+    let size: u64 = gone.iter().sum();
+    if size < 100 << 20 {
+        return vec![];
+    }
+    vec![format!("clean           {verb} {} — {} test databases unused for 3 days", gb(size), gone.len())]
+}
+
+/// (name, bytes) of the test databases among `dbs` (oid, name) whose folder in `base` nothing wrote
+/// to for TEST_DB_IDLE_S.
+fn idle_test_dbs(dbs: &[(String, String)], base: &Path, now: u64) -> Vec<(String, u64)> {
+    dbs.iter()
+        .filter(|(_, name)| is_test_db(name))
+        .filter_map(|(oid, name)| {
+            let d = base.join(oid);
+            let last = newest(&d, 1);
+            (last > 0 && now.saturating_sub(last) >= TEST_DB_IDLE_S).then(|| (name.clone(), du(&d)))
+        })
+        .collect()
+}
+
+/// While the disk is nearly full: container images no container uses, made over a day ago (one
+/// just built for the next run stays); a run pulls or builds them again. 34 unused images held
+/// 4.6 GB. Goes to the current docker context; an engine that isn't running is left alone.
+pub fn container_images(dry_run: bool) -> Vec<String> {
+    if dry_run {
+        return vec![];
+    }
+    let out = run("docker", &["image", "prune", "--all", "--force", "--filter", "until=24h"]).unwrap_or_default();
+    let freed = out.lines().find_map(|l| l.strip_prefix("Total reclaimed space: ")).map(str::trim);
+    freed
+        .filter(|s| *s != "0B")
+        .map(|s| format!("clean           freed {s} — unused container images"))
+        .into_iter()
+        .collect()
+}
+
 /// A build folder nothing has written to for this long is idle.
 pub const CARGO_IDLE_S: u64 = 3600;
 
@@ -517,6 +582,35 @@ mod tests {
             drop(lock);
         }
         fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn only_test_databases_unused_for_three_days_are_picked() {
+        for n in ["nepal_crm_test", "crm_test-3", "crm_test_r2", "crm_test6", "test", "backend_test_attest"] {
+            assert!(is_test_db(n), "{n}");
+        }
+        for n in ["hrms_pentest2", "hrms_development", "latest_data", "contest", "postgres", "testing_db"] {
+            assert!(!is_test_db(n), "{n}");
+        }
+        let base = std::env::temp_dir().join(format!("nodoka-testdbs-{}", std::process::id()));
+        for oid in ["1", "2", "3"] {
+            fs::create_dir_all(base.join(oid)).unwrap();
+            fs::File::create(base.join(oid).join("16384")).unwrap().set_len(8 << 20).unwrap();
+        }
+        let later = crate::sys::now() + TEST_DB_IDLE_S + 60;
+        let recent = std::time::UNIX_EPOCH + std::time::Duration::from_secs(later);
+        fs::File::options().write(true).open(base.join("2/16384")).unwrap().set_modified(recent).unwrap();
+        let dbs: Vec<(String, String)> =
+            [("1", "app_test-1"), ("2", "app_test-2"), ("3", "app_development"), ("4", "app_test-4")]
+                .iter()
+                .map(|(o, n)| (o.to_string(), n.to_string()))
+                .collect();
+        let picked = idle_test_dbs(&dbs, &base, later);
+        let names: Vec<&str> = picked.iter().map(|(n, _)| n.as_str()).collect();
+        // 2 was just written to, 3 isn't a test database, 4's folder isn't here (another server)
+        assert_eq!(names, ["app_test-1"]);
+        assert!(picked[0].1 >= 8 << 20, "{picked:?}");
+        fs::remove_dir_all(&base).ok();
     }
 
     #[test]

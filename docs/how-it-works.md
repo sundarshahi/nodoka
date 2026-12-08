@@ -214,8 +214,14 @@ Things that make recognition hard, and how they are handled:
   `CARGO_TARGET_DIR` land (ten under one tool's cache held 10 GB and left a Mac with 361 MB), and at
   the `target` folder of every folder a cargo build ran in (from `~/.nodoka/peaks`) or above it, up
   to its repository (a project's own 12 GB debug build folder refilled a disk overnight). Agents
-  build all day, so waiting until no cargo runs anywhere never came. Other folders marked as caches,
-  such as downloaded models, are left alone. For each linked git worktree (a `.git` *file*; main checkouts are never touched)
+  build all day, so waiting until no cargo runs anywhere never came. A folder in use loses only the
+  `<profile>/deps/*.rcgu.o` pieces stopped builds left, when no build runs there. Once an hour while
+  the disk is low it also drops the local Postgres's test databases ("test" a word of the name:
+  `crm_test`, `crm_test-3`, `crm_test_r2`) whose files nothing wrote to for three days (agents left
+  614 databases, 36 GB; one in use refuses to drop), and prunes container images no container uses
+  that are over a day old (`docker image prune --all --filter until=24h` on the current context; an
+  engine that isn't running is left alone). Other folders marked as caches, such as downloaded
+  models, are left alone. For each linked git worktree (a `.git` *file*; main checkouts are never touched)
   in those folders: idle means no git activity (the worktree's `index`, `HEAD` and `logs/HEAD` in its
   git folder) for `clean_caches_after_hours` (24) and no process of yours working in it or naming it on
   its command line. Then the ignored entries `git status --ignored` lists whose name is a rebuildable
