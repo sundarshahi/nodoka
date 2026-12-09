@@ -23,6 +23,11 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- An agent's build, type check or install that needed more memory last time than is free now waits
+  up to 10 minutes for room at *warn* too, not one minute; then it starts if no other heavy job runs
+  and is otherwise asked to exit. A 5.5 GB type check and a 5.1 GB `next build` each started after a
+  minute with 3–4 GB free, and a 16 GB Mac froze for 90 seconds and restarted (watchdog timeout,
+  compressor at its limit, swap space low). Builds from a terminal still wait at most a minute.
 - Idle worktrees lose phone-app build output too (`ios/Pods`, Android `build`, `.cxx` and
   `.gradle` folders) and cargo `target` folders cargo marked. Two worktrees held 7.6 GB of it, and
   counted as other ignored files it kept them from ever being removed.

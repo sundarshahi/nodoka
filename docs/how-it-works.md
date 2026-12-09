@@ -119,11 +119,14 @@ Things that make recognition hard, and how they are handled:
   worse, the next run of that command in that folder is held at start if it needed more than the
   system can hand out now, and starts once there's room, oldest first, each start promising its
   amount so two can't take the same room. Held at start it holds next to nothing; paused later by
-  the brake it would keep everything it had. It waits at most 10 minutes, like a job paused for
-  memory (with `memory_brake = pause`; otherwise at most `max_wait_seconds`). At normal pressure the
-  record is ignored: macOS and Linux make room by compressing. No job waits longer than `max_wait_seconds` (60): coding agents have command timeouts, and a
-  job that times out gets retried, which adds load. Jobs already running when the helper starts are
-  left as they are.
+  the brake it would keep everything it had. An agent's job waits up to 10 minutes, like a job
+  paused for memory; then it starts if no other heavy job runs, and otherwise is asked to exit (its
+  agent can run it again). A 5.5 GB type check and a 5.1 GB `next build` that each started after a
+  minute with 3–4 GB free froze a 16 GB Mac for 90 seconds and it restarted. One you start from a
+  terminal waits at most `max_wait_seconds` (60). At normal pressure the record is ignored: macOS
+  and Linux make room by compressing. Other queued jobs wait at most `max_wait_seconds`: coding
+  agents have command timeouts, and a job that times out gets retried, which adds load. Jobs
+  already running when the helper starts are left as they are.
 - **Low-memory slow lane** (the default). Only at *critical* pressure: on a busy 16 GB Mac, *warn* can
   be the normal state for hours. Every 5 seconds the newest busy build that isn't in it yet moves to the
   slow lane: on macOS background priority (efficiency cores and throttled disk, so other apps'
@@ -132,8 +135,7 @@ Things that make recognition hard, and how they are handled:
   agent waits on it (two paused type checks once held 7 GB for 3 hours), while a slowed one finishes
   and gives its memory back. After 20 calm seconds builds leave the lane one by one. Builds only:
   tests would run into their timeouts and installs into their download timeouts (background priority
-  throttles the network too). Jobs waiting for memory before they start wait at most
-  `max_wait_seconds` at *warn*. While memory is *critical*, or was under 20 seconds ago (it flips to
+  throttles the network too). While memory is *critical*, or was under 20 seconds ago (it flips to
   *warn* for a second or two), no new build or install starts for up to 10 minutes, known size or
   not, and while the machine is freezing none starts at all — a third 3.9 GB type check was about to
   start after a minute while a 16 GB Mac swapped 240 MB/s. Waiting before the start holds next to

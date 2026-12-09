@@ -253,12 +253,16 @@ pub fn decide(jobs: &mut [Job], sys: &mut Sys) -> Vec<Action> {
         // While memory is critical (or was, under 20 s ago: it flips to warn for a second or two) no
         // new heavy job starts for up to 10 minutes, whatever the brake, known size or not: a third
         // 3.9 GB type check was about to start after a minute while a 16 GB Mac swapped 240 MB/s.
+        // An agent's job that needed more than is free waits as long, whatever the brake: a 5.5 GB
+        // type check and a 5.1 GB `next build` each started after a minute with 3–4 GB free, and the
+        // Mac froze for 90 s and restarted. The user's own, from a terminal, waits a minute.
         // While the machine freezes nothing starts. Waiting before the start holds next to nothing.
-        let long = tight || short && sys.pause_for_memory;
+        let long = tight || short && !j.terminal;
         let wait = if long { MAX_PRESSURE_PAUSE_S } else { sys.max_wait_s };
         let overdue = now.saturating_sub(j.state_since) >= wait && !sys.freezing;
         let free = running < cap && !short && !tight;
-        if overdue && tight && !j.terminal {
+        // still short after 10 minutes: it starts alone, never next to other heavy work
+        if overdue && !j.terminal && (tight || short && running > 0) {
             // its agent stopped waiting long ago (after about 10 minutes); started now it would only
             // add to a machine that's short of memory. Asked to exit; it can be run again.
             set(j, State::Running);
@@ -760,15 +764,42 @@ mod tests {
         s.now = 102;
         assert!(decide(&mut jobs, &mut s).is_empty());
         s.now = 100 + MAX_PRESSURE_PAUSE_S;
-        assert_eq!(decide(&mut jobs, &mut s), vec![Action::Resume(1), Action::Bg(1, true)], "never held for good");
+        assert_eq!(decide(&mut jobs, &mut s), vec![Action::Stop(1)], "never started next to it: asked to exit");
 
-        // by default it waits only as long as for a slot
-        let mut jobs = vec![tsc];
+        // with the default brake too; alone after 10 minutes it starts, never held for good
+        let mut jobs = vec![tsc.clone()];
         let mut s = sys(100, 2, 5);
         s.avail = 1 << 30;
         assert_eq!(decide(&mut jobs, &mut s), vec![Action::Pause(0)]);
         s.now = 100 + s.max_wait_s;
+        assert!(decide(&mut jobs, &mut s).is_empty(), "not after a minute");
+        s.now = 100 + MAX_PRESSURE_PAUSE_S;
         assert_eq!(decide(&mut jobs, &mut s), vec![Action::Resume(0), Action::Bg(0, true)]);
+
+        // the restart: a 5.5 GB type check runs, a 5.1 GB `next build` comes with 3.4 GB free and
+        // memory at warn, not critical for a while
+        let mut check = job(Kind::Build, 200);
+        (check.admitted, check.expect) = (true, 5_500 << 20);
+        let mut next = job(Kind::Build, 0);
+        next.expect = 5_100 << 20;
+        let mut jobs = vec![check, next];
+        let mut s = sys(100, 2, 5);
+        s.avail = 3_400 << 20;
+        assert_eq!(decide(&mut jobs, &mut s), vec![Action::Pause(1)]);
+        s.now = 100 + s.max_wait_s;
+        assert!(decide(&mut jobs, &mut s).is_empty(), "not after a minute");
+        s.now = 100 + MAX_PRESSURE_PAUSE_S;
+        assert_eq!(decide(&mut jobs, &mut s), vec![Action::Stop(1)]);
+
+        // the user's own from a terminal waits only a minute
+        let mut mine = tsc;
+        mine.terminal = true;
+        let mut jobs = vec![mine];
+        let mut s = sys(100, 2, 5);
+        s.avail = 1 << 30;
+        assert_eq!(decide(&mut jobs, &mut s), vec![Action::Pause(0)]);
+        s.now = 100 + s.max_wait_s;
+        assert_eq!(decide(&mut jobs, &mut s), vec![Action::Resume(0)]);
 
         // memory isn't short: the record doesn't matter
         let mut jobs = vec![job(Kind::Build, 0)];
