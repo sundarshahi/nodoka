@@ -157,6 +157,13 @@ Things that make recognition hard, and how they are handled:
   A build resumed or started in the last minute counts as already holding its memory when the next
   resume is weighed: a resumed job pulls its memory back in over seconds, and three 4 GB type checks
   were resumed 5 seconds apart, each seeing the room the one before was about to take.
+- **A job holding over half the memory.** While memory is *critical*, or was under 20 seconds ago,
+  a job a coding agent started that holds more than half the machine's memory (swapped-out part
+  included) gets one SIGTERM at once, whatever it is — even one found by how it behaves, which is
+  otherwise never asked to exit. Slowed or paused, it keeps every byte. An agent's script that
+  quantised an OCR model grew to 35.5 GB on a 16 GB Mac (others had reached 32 GB and 10 GB) while
+  the slow lane only slowed it. Its agent can run it again, somewhere with the memory for it. Jobs
+  started in a terminal are never stopped.
 - **Stuck test runs** (`stop_idle_tests_minutes`, 30). A test run started without a terminal that has
   used no CPU (under ~2% of a core) for that long has finished but never exited — Jest with an open
   handle — and only holds memory: it gets one SIGTERM. Watch modes count as dev servers, and headless

@@ -156,6 +156,7 @@ pub fn run(opts: Options) {
         stop_idle_tests_s: cfg.stop_idle_tests_s,
         stop_long_tests_s: cfg.stop_long_tests_s,
         last_critical: 0,
+        ram: sys::mem_bytes(),
     };
     log(&format!(
         "started: {} heavy jobs at once, idle sleep {}, {} worker cap{}{}",
@@ -970,6 +971,11 @@ fn why(j: &Job, st: &Sys) -> String {
         State::PressurePaused => "memory is critically low".into(),
         State::IdlePaused => "idle; the next request or saved file wakes it".into(),
         State::Running if j.wake => "a request or saved file woke it".into(),
+        State::Running if j.ended && st.ram > 0 && j.mem > st.ram / 2 => format!(
+            "held {} of this machine's {} while memory is critical; asked it to exit (it can be run again)",
+            size(j.mem),
+            size(st.ram)
+        ),
         State::Running if j.ended && j.sleepable && j.kind == Kind::Build => {
             "an idle build server holds its memory even paused; asked it to exit (the next build starts a fresh one)"
                 .into()

@@ -99,6 +99,8 @@ pub struct Sys {
     pub stop_long_tests_s: u64,
     /// Last time memory was critical (0: never). Set by `decide`.
     pub last_critical: u64,
+    /// The machine's memory, in bytes.
+    pub ram: u64,
 }
 
 impl Sys {
@@ -283,6 +285,18 @@ pub fn decide(jobs: &mut [Job], sys: &mut Sys) -> Vec<Action> {
         }
     }
 
+    // 2b. An agent's job holding over half the machine's memory while memory is critical is asked to
+    //     exit at once, even one found by how it behaves: slowed or paused it keeps all of it. An
+    //     agent's model-quantising script grew to 35.5 GB on a 16 GB Mac (32 GB and 10 GB before).
+    for &i in &order {
+        let j = &mut jobs[i];
+        if tight && !j.terminal && !j.ended && sys.ram > 0 && j.mem > sys.ram / 2 {
+            set(j, State::Running);
+            j.ended = true;
+            out.push(Action::Stop(i));
+        }
+    }
+
     // 3. memory brake: only at critical pressure (warn can be the normal state on a busy laptop).
     //    Busy builds only. Clocks keep running while a process is paused, so a paused test run would
     //    fail its per-test timeouts (5s in Jest and Vitest) and a paused install its downloads; and
@@ -446,7 +460,32 @@ mod tests {
             stop_idle_tests_s: 1800,
             stop_long_tests_s: 1800,
             last_critical: 0,
+            ram: 16 << 30,
         }
+    }
+
+    #[test]
+    fn an_agents_job_holding_over_half_the_ram_while_memory_is_critical_is_asked_to_exit_at_once() {
+        // an agent's `quant.py` on an OCR model, found by how it behaved, grew to 35.5 GB on a 16 GB Mac
+        let mut quant = job(Kind::Build, 120);
+        (quant.keep, quant.admitted, quant.mem) = (true, true, 11_600 << 20);
+        let mut type_check = job(Kind::Build, 60);
+        (type_check.admitted, type_check.mem) = (true, 5_500 << 20);
+        let mut mine = quant.clone();
+        mine.terminal = true;
+        let mut jobs = vec![quant, type_check, mine];
+        let mut s = sys(100, 2, 3);
+        assert!(decide(&mut jobs, &mut s).is_empty(), "warn: nothing yet");
+        s.level = 4;
+        let acts = decide(&mut jobs, &mut s);
+        assert_eq!(acts[0], Action::Stop(0), "not slowed or paused: either way it keeps all of it");
+        s.now = 106;
+        let acts: Vec<Action> = acts.into_iter().chain(decide(&mut jobs, &mut s)).collect();
+        assert_eq!(
+            acts.iter().filter(|a| matches!(a, Action::Stop(_))).count(),
+            1,
+            "once; under half the memory, or started in a terminal: the usual rules ({acts:?})"
+        );
     }
 
     #[test]

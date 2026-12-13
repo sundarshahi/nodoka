@@ -33,6 +33,9 @@ that keeps that from happening:
   their memory back from disk first and stay responsive. The build finishes, which frees its memory.
   Only if the machine is freezing (swapping 100+ MB/s) is the newest build paused until there's room
   for it. `memory_brake = pause` pauses at critical memory instead.
+- **A runaway job ends.** While memory is critically low, a job an agent started that holds more
+  than half the machine's memory is asked to exit: slowed or paused, it would keep all of it. Jobs
+  you start in a terminal are never stopped.
 - **Stuck test runs end.** A test run an agent started that has used no CPU for 30 minutes finished
   but never exited (Jest with an open handle), and only holds memory: nodoka asks it to exit. Watch
   modes, headless browsers and runs you started in a terminal are never stopped.

@@ -20,6 +20,9 @@ and versions follow [Semantic Versioning](https://semver.org/).
   of the name) whose files nothing wrote to for three days are dropped, and container images no
   container uses that are over a day old are pruned on the current docker context. Agents had left
   614 test databases (36 GB) and 34 unused images (4.6 GB) on one Mac.
+- While memory is critically low, a job a coding agent started that holds more than half the
+  machine's memory is asked to exit (SIGTERM) at once, even one found by how it behaves. The slow
+  lane had only slowed an agent's model-quantising script while it grew to 35.5 GB on a 16 GB Mac.
 
 ### Changed
 
